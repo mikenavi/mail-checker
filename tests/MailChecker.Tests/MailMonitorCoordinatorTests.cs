@@ -122,6 +122,8 @@ public sealed class MailMonitorCoordinatorTests
         // Убеждаемся, что пароли не попали в лог
         Assert.All(logger.Entries, line =>
         {
+            Assert.DoesNotContain(gmail2.DisplayName, line, StringComparison.Ordinal);
+            Assert.DoesNotContain(gmail2.Username, line, StringComparison.Ordinal);
             Assert.DoesNotContain("secret-g1", line, StringComparison.Ordinal);
             Assert.DoesNotContain("wrong-app-pass", line, StringComparison.Ordinal);
             Assert.DoesNotContain("secret-y1", line, StringComparison.Ordinal);

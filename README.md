@@ -85,6 +85,7 @@ cd src/MailChecker.Web
 mise exec -- npm ci
 mise exec -- npm run typecheck
 mise exec -- npm run build
+cd ../..
 ```
 
 *(Если `package-lock.json` ещё не зафиксирован или зависимости обновляются, используйте `mise exec -- npm install` вместо `npm ci`. В среде без `mise` запускайте `npm` напрямую.)*
@@ -120,6 +121,8 @@ dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 
 - **Программа**: `%LocalAppData%\Programs\MailChecker\MailChecker.exe`
 - **Данные (сохраняются при обновлении)**: `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`)
 - **Пароли приложений (сохраняются при обновлении)**: Windows Credential Manager (`MailChecker:mailbox:<id>`)
+
+EXE и скрипт установки не подписаны цифровой подписью. Перед запуском проверьте исходники скрипта и используйте свою сборку.
 
 Для установки или обновления одного EXE выполните в Windows PowerShell:
 

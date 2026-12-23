@@ -16,7 +16,7 @@ namespace MailChecker.App.UI;
 /// </summary>
 internal sealed class MainForm : Form
 {
-    private const string WebView2DownloadUrl = "https://developer.microsoft.com/ru-ru/microsoft-edge/webview2/";
+    private const string WebView2DownloadUrl = "https://developer.microsoft.com/microsoft-edge/webview2/";
 
     private enum FallbackKind
     {

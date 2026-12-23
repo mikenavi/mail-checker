@@ -239,12 +239,12 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
         catch (ImapCheckException ex)
         {
             var localizedMessage = ex.FormatMessage(resolvedLanguage);
-            _logger.Warn($"Connection test [{config.GetEffectiveDisplayName(AppLanguages.English)}] failed: {ex.Message}");
+            _logger.Warn($"Connection test [{config.Id}] failed: {ex.Message}");
             return new ConnectionTestResult(false, null, false, localizedMessage);
         }
         catch (Exception ex)
         {
-            _logger.Error($"Unexpected connection test error [{config.GetEffectiveDisplayName(AppLanguages.English)}]", ex);
+            _logger.Error($"Unexpected connection test error [{config.Id}]", ex);
             return new ConnectionTestResult(false, null, false, AppStrings.ConnectionTestUnexpectedError(resolvedLanguage));
         }
     }
@@ -285,7 +285,7 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
 
                 if (reconnecting || consecutiveFailures > 0)
                 {
-                    _logger.Info($"Mailbox [{config.GetEffectiveDisplayName(AppLanguages.English)}] IMAP check recovered.");
+                    _logger.Info($"Mailbox [{config.Id}] IMAP check recovered.");
                     reconnecting = false;
                 }
                 consecutiveFailures = 0;
@@ -304,7 +304,7 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
                         // Reopen a dropped IDLE session once. Repeated drops and failed logins use normal backoff.
                         reconnecting = true;
                         nextQuietReconnect = _clock().AddMinutes(1);
-                        _logger.Info($"Mailbox [{config.GetEffectiveDisplayName(AppLanguages.English)}] IDLE reconnect ({ex.GetBaseException().GetType().Name}).");
+                        _logger.Info($"Mailbox [{config.Id}] IDLE reconnect ({ex.GetBaseException().GetType().Name}).");
                         continue;
                     }
                 }
@@ -335,7 +335,7 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
             catch (ImapCheckException ex) when (!ct.IsCancellationRequested)
             {
                 consecutiveFailures++;
-                _logger.Warn($"Mailbox [{config.GetEffectiveDisplayName(AppLanguages.English)}] check failed (attempt {consecutiveFailures}): {ex.Message}");
+                _logger.Warn($"Mailbox [{config.Id}] check failed (attempt {consecutiveFailures}): {ex.Message}");
                 var errorState = ex.ErrorCode.HasValue
                     ? _engine.RecordError(config.Id, ex.ErrorCode.Value, ex.ErrorArgument, ex.IsAuthError, _clock())
                     : _engine.RecordError(config.Id, ex.Message, ex.IsAuthError, _clock());
@@ -347,7 +347,7 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 consecutiveFailures++;
-                _logger.Error($"Mailbox [{config.GetEffectiveDisplayName(AppLanguages.English)}] unexpected error (attempt {consecutiveFailures})", ex);
+                _logger.Error($"Mailbox [{config.Id}] unexpected error (attempt {consecutiveFailures})", ex);
                 PublishState(_engine.RecordError(
                     config.Id,
                     ImapErrorCode.TemporaryCheckError,

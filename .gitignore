@@ -4,6 +4,9 @@ obj/
 *.user
 *.suo
 *.log
+*.log.old
+logs/
+*.pdb
 TestResults/
 publish/
 node_modules/
