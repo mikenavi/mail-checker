@@ -1,6 +1,61 @@
 # Почтовая чекалка для Windows (.NET 10 + WebView2)
 
+[![Download latest release](https://img.shields.io/badge/Download-latest%20release-2ea44f?style=for-the-badge&logo=github)](https://github.com/mikenavi/mail-checker/releases/latest)
+
 Автономная настольная утилита в системном трее Windows для фоновой проверки нескольких почтовых ящиков одновременно — **Gmail**, **Яндекс Почта**, **Mail.ru**, **Рамблер** и любых других IMAP-серверов — без открытого браузера и без OAuth.
+
+## Скачивание и установка (Windows 10/11)
+
+Готовые сборки публикуются на странице [**GitHub Releases**](https://github.com/mikenavi/mail-checker/releases/latest) автоматически через GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) по тегам `v*`.
+
+### Что входит в релиз
+
+| Файл | Назначение |
+| --- | --- |
+| `MailChecker.exe` | Компактная однофайловая сборка (**framework-dependent**, `win-x64`). Требует установленный **.NET 10 Desktop Runtime (x64)**. |
+| `MailChecker-Standalone.exe` | Автономная однофайловая сборка (**self-contained**, `win-x64`). Включает среду выполнения .NET 10 внутри и **не требует** установки .NET. |
+| `SHA256SUMS` | Контрольные суммы SHA-256 файлов релиза. |
+| `THIRD_PARTY_NOTICES.md` | Полные лицензии и уведомления о правах всех распространяемых сторонних пакетов (npm, NuGet, WebView2 SDK и .NET 10). |
+| `LICENSE` | Лицензия MailChecker (MIT). |
+
+### Установка и запуск
+
+Оба файла — переносимые однофайловые сборки. **`MailChecker-Standalone.exe` полностью работоспособен под своим именем файла** (однофайловый пакет .NET, встроенные ресурсы интерфейса, мьютекс единственного экземпляра, `--exit` и автозапуск не зависят от имени EXE) — его можно запускать напрямую как `MailChecker-Standalone.exe` или установить/переименовать в `MailChecker.exe`.
+
+1. **Простой запуск или ручная установка** (без скриптов):
+   - Скачайте `MailChecker.exe` (если установлен .NET 10 Desktop Runtime x64) или `MailChecker-Standalone.exe` (если .NET 10 не установлен).
+   - Вы можете запускать файл из любой постоянной папки. Рекомендуемый путь для постоянной установки — `%LocalAppData%\Programs\MailChecker\MailChecker.exe` (можно переименовать скачанный `MailChecker-Standalone.exe` в `MailChecker.exe` или оставить как `MailChecker-Standalone.exe`).
+   - При включении автозапуска в `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` записывается фактический путь запущенного файла (например, `...\MailChecker-Standalone.exe` или `...\MailChecker.exe`) с аргументом `--minimized`. Если переместить файл и запустить основной экземпляр с нового пути, уже включённый автозапуск обновится автоматически.
+   - **Обновление вручную**: закройте запущенный MailChecker через правый клик по значку в трее → «Выход» / «Exit» (или выполните `MailChecker-Standalone.exe --exit` / `MailChecker.exe --exit`), затем замените EXE. Данные в `%LocalAppData%\MailChecker` (`settings.json`, `logs\`, `WebView2\`) и пароли приложений в Windows Credential Manager (`MailChecker:mailbox:*`) сохраняются.
+2. **Установка и обновление через скрипт** (если клонирован репозиторий):
+   ```powershell
+   # Для framework-dependent MailChecker.exe:
+   powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker.exe
+
+   # Для автономного MailChecker-Standalone.exe (установит в %LocalAppData%\Programs\MailChecker\MailChecker.exe):
+   powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker-Standalone.exe
+   ```
+   Скрипт безопасно завершит уже запущенный экземпляр (включая `MailChecker-Standalone.exe`) через `--exit`, скопирует файл в `%LocalAppData%\Programs\MailChecker\MailChecker.exe` и обновит уже включённый автозапуск.
+
+### Проверка контрольной суммы (`SHA256SUMS`)
+
+Перед запуском рекомендуется проверить целостность скачанного файла в PowerShell и сравнить хеш с соответствующей строкой из `SHA256SUMS`:
+
+```powershell
+Get-FileHash .\MailChecker-Standalone.exe -Algorithm SHA256
+# или для компактной сборки:
+Get-FileHash .\MailChecker.exe -Algorithm SHA256
+```
+
+### Microsoft Edge WebView2 Runtime
+
+Ни `MailChecker.exe`, ни `MailChecker-Standalone.exe` **не включают** сам браузерный движок **Microsoft Edge WebView2 Runtime** (внутри встроен только загрузчик `WebView2Loader.dll`). В **Windows 11** и большинстве актуальных систем **Windows 10** Evergreen WebView2 Runtime уже предустановлен. Если его нет, фоновая проверка почты и меню системного трея всё равно продолжат работать, а при открытии окна настроек появится резервный экран со ссылкой на официальную загрузку Microsoft Edge WebView2 Runtime (Evergreen).
+
+### Неподписанные EXE и предупреждение Windows SmartScreen
+
+Релизные `MailChecker.exe` и `MailChecker-Standalone.exe` **не подписаны цифровой подписью (Authenticode)**, поэтому при первом запуске Windows Defender SmartScreen может показать предупреждение «Windows защитила ваш компьютер» (*Windows protected your PC*).
+
+- Релизные файлы собираются автоматически в GitHub Actions из исходного кода этого репозитория; для проверки используйте `SHA256SUMS` или соберите EXE локально из исходников по инструкции ниже.
 
 ## Возможности
 
@@ -11,9 +66,9 @@
   - Средняя кнопка мыши (нажатие колёсика) открывает первый по порядку ящик с непрочитанными письмами и ссылкой на веб-почту. Если такого ящика нет, открывается список.
   - Правый клик открывает служебное меню. Окно настроек доступно через «Manage mailboxes…» / «Настройка ящиков…», там же доступны переключение размера меню (`Menu size` / `Размер меню`: `Small` / `Medium` / `Large` — «Маленький» / «Средний» / «Большой», по умолчанию «Маленький», включая старые конфиги, сохраняется сразу в `settings.json`) и переключение языка (`Language` / `Язык`).
   - Ручная проверка («Check now» / «Проверить сейчас»), быстрое переключение звука/уведомлений, настройка автозапуска с Windows и корректный выход (включая штатное завершение по `--exit`).
-- **Компактная поставка в один EXE (`v1.1.0`) и разделение программы и данных**:
-  - Один framework-dependent `MailChecker.exe` со встроенной статической многоразмерной иконкой конверта и явной версией `1.1.0`, без установщика и автообновлений.
-  - Программа устанавливается в `%LocalAppData%\Programs\MailChecker\MailChecker.exe`, а пользовательские данные остаются отдельно в `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`) и **Windows Credential Manager** (`MailChecker:mailbox:<id>`).
+- **Поставка в один EXE (`v1.1.0`) и разделение программы и данных**:
+  - Два однофайловых `win-x64` варианта со встроенной статической многоразмерной иконкой конверта и явной версией `1.1.0`, без установщика и автообновлений: компактный framework-dependent `MailChecker.exe` (требует .NET 10 Desktop Runtime) и автономный self-contained `MailChecker-Standalone.exe` (включает .NET 10 внутри).
+  - Рекомендуемый каталог установки программы — `%LocalAppData%\Programs\MailChecker\MailChecker.exe` (при этом `MailChecker-Standalone.exe` также можно запускать напрямую под своим именем файла), а пользовательские данные остаются отдельно в `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`) и **Windows Credential Manager** (`MailChecker:mailbox:<id>`).
   - При переезде EXE уже включённая запись автозапуска `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` автоматически обновляется основным экземпляром на актуальный путь с `--minimized`; выключенный автозапуск никогда не включается сам, а второй экземпляр не может перехватить запись реестра.
 - **Светлая и тёмная темы настроек (WebView2 + React + shadcn/ui) и полная локализация (EN / RU)**:
   - Кнопка солнца или луны рядом с выбором языка меняет тему окна и меню трея. В меню ПКМ доступна та же настройка «Светлая тема» / «Light theme». По умолчанию используется тёмная тема.
@@ -44,10 +99,13 @@
 ## Структура проекта
 
 ```text
+.github/
+  workflows/release.yml                 # GitHub Actions: сборка, тесты и публикация релизов по тегам v*
 MailChecker.sln
-Directory.Build.props      # Общие параметры сборки и явная версия 1.1.0
+Directory.Build.props                   # Общие параметры сборки и явная версия 1.1.0
 scripts/
-  install.ps1              # Скрипт установки/обновления одного EXE в %LocalAppData%\Programs\MailChecker
+  generate-third-party-notices.mjs      # Генерация релизного THIRD_PARTY_NOTICES.md из восстановленных пакетов
+  install.ps1                           # Скрипт установки/обновления одного EXE в %LocalAppData%\Programs\MailChecker
 src/
   MailChecker.Core/        # Кроссплатформенная бизнес-логика (net10.0)
     Imap/                  # MailKit IMAP TLS/IDLE клиент и координатор воркеров
@@ -106,13 +164,27 @@ dotnet build MailChecker.sln -c Release
 
 *(В `MailChecker.App.csproj` включён `EnableWindowsTargeting=true`, поэтому сборка проверяется даже в среде Linux; запуск самого GUI-приложения выполняется на Windows 10/11.)*
 
-### 4. Публикация одного компактного framework-dependent `.exe` для Windows (x64)
+### 4. Публикация однофайловых `.exe` для Windows (x64) и релизного `THIRD_PARTY_NOTICES.md`
 
-Рекомендуемый формат поставки — один компактный framework-dependent `MailChecker.exe` (требует установленный **.NET 10 Desktop Runtime**, `WebView2Loader.dll` включается внутрь через `IncludeNativeLibrariesForSelfExtract=true`):
+- **Компактный framework-dependent `MailChecker.exe`** (требует установленный **.NET 10 Desktop Runtime**, `WebView2Loader.dll` включается внутрь через `IncludeNativeLibrariesForSelfExtract=true`):
 
 ```bash
-dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish
+dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/framework-dependent
 ```
+
+- **Автономный self-contained `MailChecker-Standalone.exe`** (включает .NET 10 внутри, не требует отдельной установки .NET; после публикации переименовывается в `MailChecker-Standalone.exe`):
+
+```bash
+dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish/self-contained
+```
+
+- **Генерация релизного `THIRD_PARTY_NOTICES.md`** из локально восстановленных пакетов (npm, NuGet, WebView2 SDK и .NET 10 host/runtime, включая транзитивные зависимости):
+
+```bash
+node scripts/generate-third-party-notices.mjs --output publish/release/THIRD_PARTY_NOTICES.md --rid win-x64
+```
+
+*(В GitHub Actions при пуше тега `v*`, например `v1.1.0`, workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) автоматически выполняет `npm ci` + сборку Web, обязательные тесты `.NET 10`, обе публикации, проверку запуска `MailChecker.exe --exit` и `MailChecker-Standalone.exe --exit`, генерацию `THIRD_PARTY_NOTICES.md` и `SHA256SUMS` и прикладывает `MailChecker.exe`, `MailChecker-Standalone.exe`, `SHA256SUMS`, `THIRD_PARTY_NOTICES.md` и `LICENSE` к релизу.)*
 
 ### 5. Установка и обновление на Windows (для текущего пользователя)
 
@@ -132,13 +204,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 
 Дополнительные параметры:
 
-- `-SourceExe <путь>` — указать конкретный `MailChecker.exe` (по умолчанию используется `publish\MailChecker.exe`).
+- `-SourceExe <путь>` — указать конкретный `MailChecker.exe` или `MailChecker-Standalone.exe` (по умолчанию ищется в `publish\MailChecker.exe`, `publish\release\MailChecker.exe`, `publish\framework-dependent\MailChecker.exe` и т. д.).
 - `-NoLaunch` — установить/обновить файл без автоматического запуска после копирования.
 - `-NonInteractive` — не ждать ручного ввода, если старый процесс нужно закрыть вручную (вернёт код выхода `1` без изменения файлов).
 
 Как скрипт безопасно обрабатывает обновление:
 
-1. Если запущен экземпляр MailChecker с поддержкой `--exit`, скрипт отправляет ему штатную команду завершения и ждёт выхода процесса.
+1. Если запущен экземпляр MailChecker (в том числе `MailChecker-Standalone.exe` или копия под другим именем файла) с поддержкой `--exit`, скрипт отправляет ему штатную команду завершения и ждёт выхода процесса и освобождения мьютекса.
 2. Если запущена старая версия без `--exit` (код возврата `2`) или процесс не успел завершиться, скрипт **не убивает процесс и не перезаписывает работающий EXE** — он просит закрыть приложение вручную через значок трея («Выход» / «Exit») и продолжает только после завершения процесса.
 3. Файл копируется через временный файл в `%LocalAppData%\Programs\MailChecker` с откатом при сбое.
 4. Если автозапуск в `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` уже был включён, путь обновляется на новый `%LocalAppData%\Programs\MailChecker\MailChecker.exe` с `--minimized`; выключенный автозапуск не включается.
@@ -182,7 +254,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 
 ## Сторонние компоненты
 
-[Уведомления об авторских правах и лицензии компонентов интерфейса](THIRD_PARTY_NOTICES.md). Зависимости .NET и npm устанавливаются при сборке на условиях их собственных лицензий.
+- Для исходного кода: [уведомления об авторских правах и лицензии компонентов интерфейса](THIRD_PARTY_NOTICES.md).
+- Для готовых бинарных релизов (`MailChecker.exe` и `MailChecker-Standalone.exe`): расширенный файл `THIRD_PARTY_NOTICES.md` генерируется при сборке (`scripts/generate-third-party-notices.mjs`) из восстановленных локальных пакетов и включает полные лицензии и уведомления всех распространяемых зависимостей npm, NuGet (включая Microsoft Edge WebView2 SDK и транзитивные пакеты) и .NET 10 (включая `THIRD-PARTY-NOTICES.TXT` среды выполнения).
 
 ## Лицензия
 

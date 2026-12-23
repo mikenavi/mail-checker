@@ -1,16 +1,21 @@
 ﻿<#
 .SYNOPSIS
-    Устанавливает или обновляет один framework-dependent EXE MailChecker для текущего пользователя Windows.
+    Устанавливает или обновляет однофайловый EXE MailChecker (MailChecker.exe или MailChecker-Standalone.exe) для текущего пользователя Windows.
 
 .DESCRIPTION
-    Копирует MailChecker.exe в %LocalAppData%\Programs\MailChecker\MailChecker.exe,
+    Копирует выбранный однофайловый EXE (framework-dependent MailChecker.exe или self-contained MailChecker-Standalone.exe)
+    в %LocalAppData%\Programs\MailChecker\MailChecker.exe,
     оставляя пользовательские данные в %LocalAppData%\MailChecker и пароли в Windows Credential Manager без изменений.
-    Перед заменой файла безопасно завершает работающий экземпляр через --exit.
+    Перед заменой файла безопасно завершает работающий экземпляр (включая запущенный MailChecker-Standalone.exe
+    или переименованную копию) через --exit.
     Если запущена старая версия без --exit или процесс не завершился, скрипт не убивает процесс
     и не перезаписывает работающий EXE — вместо этого просит закрыть приложение вручную через трей.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker-Standalone.exe
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\publish\MailChecker.exe -NoLaunch
@@ -30,13 +35,35 @@ $ErrorActionPreference = 'Stop'
 
 $AutoStartSubKeyPath = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $AutoStartValueName = 'MailChecker'
+$SingleInstanceMutexName = 'Local\MailChecker_WinForms_SingleInstance_Mutex'
 
 function Get-CurrentSessionMailCheckerProcesses {
     $currentSessionId = (Get-Process -Id $PID).SessionId
-    $procs = [System.Diagnostics.Process[]]@(Get-Process -Name 'MailChecker' -ErrorAction SilentlyContinue | Where-Object {
+    $procs = [System.Diagnostics.Process[]]@(Get-Process -Name 'MailChecker', 'MailChecker-Standalone' -ErrorAction SilentlyContinue | Where-Object {
         $_.Id -ne $PID -and $_.SessionId -eq $currentSessionId
     })
     return , $procs
+}
+
+function Test-MailCheckerMutexExists {
+    $mutex = $null
+    try {
+        if ([System.Threading.Mutex]::TryOpenExisting($SingleInstanceMutexName, [ref]$mutex)) {
+            return $true
+        }
+        return $false
+    }
+    catch [System.UnauthorizedAccessException] {
+        return $true
+    }
+    catch {
+        return $false
+    }
+    finally {
+        if ($null -ne $mutex) {
+            $mutex.Dispose()
+        }
+    }
 }
 
 function Format-ProcessSummary {
@@ -105,14 +132,14 @@ function Wait-UntilNoMailCheckerProcesses {
     $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMilliseconds)
     while ([DateTime]::UtcNow -lt $deadline) {
         $running = Get-CurrentSessionMailCheckerProcesses
-        if ($running.Count -eq 0) {
+        if ($running.Count -eq 0 -and -not (Test-MailCheckerMutexExists)) {
             return $true
         }
 
         Start-Sleep -Milliseconds 200
     }
 
-    return ((Get-CurrentSessionMailCheckerProcesses).Count -eq 0)
+    return ((Get-CurrentSessionMailCheckerProcesses).Count -eq 0 -and -not (Test-MailCheckerMutexExists))
 }
 
 function Test-CanPromptInteractively {
@@ -229,7 +256,10 @@ $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if ([string]::IsNullOrWhiteSpace($SourceExe)) {
     $candidates = @(
         (Join-Path $repoRoot 'publish\MailChecker.exe'),
-        (Join-Path $repoRoot 'src\MailChecker.App\bin\Release\net10.0-windows\win-x64\publish\MailChecker.exe')
+        (Join-Path $repoRoot 'publish\release\MailChecker.exe'),
+        (Join-Path $repoRoot 'publish\framework-dependent\MailChecker.exe'),
+        (Join-Path $repoRoot 'src\MailChecker.App\bin\Release\net10.0-windows\win-x64\publish\MailChecker.exe'),
+        (Join-Path $repoRoot 'publish\release\MailChecker-Standalone.exe')
     )
 
     foreach ($candidate in $candidates) {
@@ -240,8 +270,8 @@ if ([string]::IsNullOrWhiteSpace($SourceExe)) {
     }
 
     if ([string]::IsNullOrWhiteSpace($SourceExe)) {
-        Write-Host 'Не найден собранный MailChecker.exe.' -ForegroundColor Red
-        Write-Host 'Сначала опубликуйте один framework-dependent EXE:' -ForegroundColor Yellow
+        Write-Host 'Не найден собранный MailChecker.exe или MailChecker-Standalone.exe.' -ForegroundColor Red
+        Write-Host 'Укажите файл через -SourceExe <путь> или опубликуйте однофайловый EXE:' -ForegroundColor Yellow
         Write-Host '  dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish'
         exit 1
     }
@@ -279,9 +309,10 @@ if ([string]::Equals($resolvedSourceExe, $targetExe, [System.StringComparison]::
     exit 1
 }
 
-# 1. Безопасная остановка работающего экземпляра MailChecker
+# 1. Безопасная остановка работающего экземпляра MailChecker (включая MailChecker-Standalone или переименованный EXE)
 $running = Get-CurrentSessionMailCheckerProcesses
-if ($running.Count -gt 0) {
+$mutexActive = Test-MailCheckerMutexExists
+if ($running.Count -gt 0 -or $mutexActive) {
     Write-Host 'Обнаружен работающий экземпляр MailChecker. Отправка команды штатного завершения (--exit)...' -ForegroundColor Cyan
     $exitCode = Invoke-GracefulExit -ExePath $resolvedSourceExe -TimeoutSeconds $ExitTimeoutSeconds
 
@@ -290,7 +321,8 @@ if ($running.Count -gt 0) {
     }
 
     $running = Get-CurrentSessionMailCheckerProcesses
-    if ($running.Count -gt 0) {
+    $mutexActive = Test-MailCheckerMutexExists
+    if ($running.Count -gt 0 -or $mutexActive) {
         Write-Host ''
         if ($exitCode -eq 2) {
             Write-Host 'Запущенный экземпляр MailChecker не поддерживает --exit (вероятно, старая версия).' -ForegroundColor Yellow
@@ -302,8 +334,13 @@ if ($running.Count -gt 0) {
             Write-Host "Не удалось автоматически завершить MailChecker (код возврата --exit: $exitCode)." -ForegroundColor Yellow
         }
 
-        Write-Host 'Работающие процессы:' -ForegroundColor Yellow
-        Write-Host (Format-ProcessSummary -Processes $running)
+        if ($running.Count -gt 0) {
+            Write-Host 'Работающие процессы:' -ForegroundColor Yellow
+            Write-Host (Format-ProcessSummary -Processes $running)
+        }
+        else {
+            Write-Host 'Активен одноэкземплярный мьютекс MailChecker (возможно, приложение запущено под другим именем файла).' -ForegroundColor Yellow
+        }
         Write-Host 'Скрипт не завершает процесс принудительно и не перезаписывает работающий EXE.' -ForegroundColor Yellow
         Write-Host 'Закройте MailChecker вручную через значок в системном трее: правый клик -> «Выход» / «Exit».' -ForegroundColor Yellow
 
@@ -320,12 +357,18 @@ if ($running.Count -gt 0) {
             }
 
             $running = Get-CurrentSessionMailCheckerProcesses
-            if ($running.Count -eq 0) {
+            $mutexActive = Test-MailCheckerMutexExists
+            if ($running.Count -eq 0 -and -not $mutexActive) {
                 break
             }
 
-            Write-Host 'Процесс MailChecker всё ещё работает:' -ForegroundColor Yellow
-            Write-Host (Format-ProcessSummary -Processes $running)
+            if ($running.Count -gt 0) {
+                Write-Host 'Процесс MailChecker всё ещё работает:' -ForegroundColor Yellow
+                Write-Host (Format-ProcessSummary -Processes $running)
+            }
+            else {
+                Write-Host 'Экземпляр MailChecker всё ещё активен (мьютекс занят).' -ForegroundColor Yellow
+            }
         }
     }
     else {
@@ -337,9 +380,11 @@ if ($running.Count -gt 0) {
 [System.IO.Directory]::CreateDirectory($resolvedInstallDir) | Out-Null
 
 $runningBeforeCopy = Get-CurrentSessionMailCheckerProcesses
-if ($runningBeforeCopy.Count -gt 0) {
+if ($runningBeforeCopy.Count -gt 0 -or (Test-MailCheckerMutexExists)) {
     Write-Host 'Обнаружен работающий процесс MailChecker перед копированием. Замена отменена.' -ForegroundColor Red
-    Write-Host (Format-ProcessSummary -Processes $runningBeforeCopy)
+    if ($runningBeforeCopy.Count -gt 0) {
+        Write-Host (Format-ProcessSummary -Processes $runningBeforeCopy)
+    }
     exit 1
 }
 

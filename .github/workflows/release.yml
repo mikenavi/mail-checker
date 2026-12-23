@@ -1,0 +1,387 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, Test, and Publish Windows x64 Release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate version and release tag
+        id: version
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $versionMatch = @(Select-Xml -Path 'Directory.Build.props' -XPath '/Project/PropertyGroup/Version')
+          $infoVersionMatch = @(Select-Xml -Path 'Directory.Build.props' -XPath '/Project/PropertyGroup/InformationalVersion')
+          if ($versionMatch.Count -eq 0 -or $infoVersionMatch.Count -eq 0) {
+            throw 'Directory.Build.props must define <Version> and <InformationalVersion>.'
+          }
+
+          $projectVersion = $versionMatch[0].Node.InnerText.Trim()
+          $infoVersion = $infoVersionMatch[0].Node.InnerText.Trim()
+          $webPkg = Get-Content -LiteralPath 'src/MailChecker.Web/package.json' -Raw | ConvertFrom-Json
+          $webVersion = [string]$webPkg.version
+          $webVersion = $webVersion.Trim()
+
+          if ($projectVersion -ne $infoVersion) {
+            throw "Version mismatch in Directory.Build.props: Version='$projectVersion', InformationalVersion='$infoVersion'."
+          }
+          if ($projectVersion -ne $webVersion) {
+            throw "Version mismatch between Directory.Build.props ('$projectVersion') and src/MailChecker.Web/package.json ('$webVersion')."
+          }
+
+          $releaseTag = ''
+          $isPrerelease = 'false'
+
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -like 'refs/tags/v*') {
+            $releaseTag = $env:GITHUB_REF_NAME
+            if ($releaseTag -notmatch '^v(\d+\.\d+\.\d+)(-[0-9A-Za-z.-]+)?$') {
+              throw "Release tag '$releaseTag' must match semantic version format vX.Y.Z or vX.Y.Z-prerelease."
+            }
+
+            $tagVersion = $releaseTag.Substring(1)
+            $tagBaseVersion = $Matches[1]
+            if ($Matches.ContainsKey(2) -and -not [string]::IsNullOrEmpty($Matches[2])) {
+              $isPrerelease = 'true'
+              if ($projectVersion -ne $tagVersion -and $projectVersion -ne $tagBaseVersion) {
+                throw "Prerelease tag '$releaseTag' does not match project version '$projectVersion'."
+              }
+            }
+            elseif ($projectVersion -ne $tagVersion) {
+              throw "Release tag '$releaseTag' does not match Directory.Build.props Version '$projectVersion'."
+            }
+          }
+
+          Write-Output "app_version=$projectVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "release_tag=$releaseTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "is_prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Validated version: $projectVersion (tag: '$releaseTag', prerelease: $isPrerelease)"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/MailChecker.Web/package-lock.json
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install and build Web frontend
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          Push-Location 'src/MailChecker.Web'
+          try {
+            npm ci
+            if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+
+            npm run typecheck
+            if ($LASTEXITCODE -ne 0) { throw "npm run typecheck failed with exit code $LASTEXITCODE" }
+
+            npm run build
+            if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
+          }
+          finally {
+            Pop-Location
+          }
+
+          if (-not (Test-Path -LiteralPath 'src/MailChecker.Web/dist/index.html' -PathType Leaf)) {
+            throw 'Expected built frontend file src/MailChecker.Web/dist/index.html was not produced.'
+          }
+          if (-not (Test-Path -LiteralPath 'src/MailChecker.Web/obj/bundled-npm-packages.json' -PathType Leaf)) {
+            throw 'Expected Vite bundle manifest src/MailChecker.Web/obj/bundled-npm-packages.json was not produced.'
+          }
+
+      - name: Run .NET 10 tests (mandatory before publish)
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          dotnet test MailChecker.sln -c Release --verbosity normal
+          if ($LASTEXITCODE -ne 0) { throw "dotnet test failed with exit code $LASTEXITCODE" }
+
+      - name: Publish single-file win-x64 binaries
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $fdDir = 'publish/framework-dependent'
+          $scDir = 'publish/self-contained'
+          $releaseDir = 'publish/release'
+
+          foreach ($dir in @($fdDir, $scDir, $releaseDir)) {
+            if (Test-Path -LiteralPath $dir) {
+              Remove-Item -LiteralPath $dir -Recurse -Force
+            }
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          }
+
+          Write-Host 'Publishing framework-dependent single-file MailChecker.exe (win-x64)...'
+          dotnet publish src/MailChecker.App/MailChecker.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained false `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            -o $fdDir
+          if ($LASTEXITCODE -ne 0) { throw "Framework-dependent publish failed with exit code $LASTEXITCODE" }
+
+          $fdFiles = @(Get-ChildItem -LiteralPath $fdDir -Recurse -File | Where-Object Extension -ne ".xml")
+          if ($fdFiles.Count -ne 1 -or $fdFiles[0].Name -ne 'MailChecker.exe') {
+            $names = ($fdFiles | ForEach-Object { $_.FullName }) -join ', '
+            throw "Framework-dependent publish must produce only MailChecker.exe, found: $names"
+          }
+          Copy-Item -LiteralPath $fdFiles[0].FullName -Destination (Join-Path $releaseDir 'MailChecker.exe')
+
+          Write-Host 'Publishing self-contained single-file MailChecker-Standalone.exe (win-x64)...'
+          dotnet publish src/MailChecker.App/MailChecker.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=None `
+            -p:DebugSymbols=false `
+            -o $scDir
+          if ($LASTEXITCODE -ne 0) { throw "Self-contained publish failed with exit code $LASTEXITCODE" }
+
+          $scFiles = @(Get-ChildItem -LiteralPath $scDir -Recurse -File | Where-Object Extension -ne ".xml")
+          if ($scFiles.Count -ne 1 -or $scFiles[0].Name -ne 'MailChecker.exe') {
+            $names = ($scFiles | ForEach-Object { $_.FullName }) -join ', '
+            throw "Self-contained publish must produce only MailChecker.exe before renaming, found: $names"
+          }
+          Copy-Item -LiteralPath $scFiles[0].FullName -Destination (Join-Path $releaseDir 'MailChecker-Standalone.exe')
+
+          $fdSize = (Get-Item -LiteralPath (Join-Path $releaseDir 'MailChecker.exe')).Length
+          $scSize = (Get-Item -LiteralPath (Join-Path $releaseDir 'MailChecker-Standalone.exe')).Length
+          Write-Host ("Published MailChecker.exe ({0:N2} MB) and MailChecker-Standalone.exe ({1:N2} MB)" -f ($fdSize / 1MB), ($scSize / 1MB))
+
+          if ($scSize -le $fdSize) {
+            throw "Self-contained binary ($scSize bytes) is not larger than framework-dependent binary ($fdSize bytes)."
+          }
+
+      - name: Smoke-test binaries and verify Standalone runs under alternate filenames
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          function Invoke-ExeExitSmokeTest {
+            param([Parameter(Mandatory = $true)][string]$ExePath)
+
+            $resolved = (Resolve-Path -LiteralPath $ExePath).ProviderPath
+            $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($resolved)
+            if ([string]::IsNullOrWhiteSpace($ver.ProductVersion) -or -not $ver.ProductVersion.StartsWith($env:APP_VERSION)) {
+              throw "Unexpected ProductVersion '$($ver.ProductVersion)' on $resolved (expected prefix '$($env:APP_VERSION)')."
+            }
+
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = $resolved
+            $psi.Arguments = '--exit'
+            $psi.UseShellExecute = $false
+            $psi.WorkingDirectory = [System.IO.Path]::GetDirectoryName($resolved)
+
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            if ($null -eq $proc) {
+              throw "Failed to start $resolved"
+            }
+            try {
+              if (-not $proc.WaitForExit(30000)) {
+                try { $proc.Kill() } catch {}
+                throw "Timed out waiting for '$resolved --exit' to finish."
+              }
+              if ($proc.ExitCode -ne 0) {
+                throw "'$resolved --exit' exited with code $($proc.ExitCode), expected 0."
+              }
+              Write-Host "Smoke test passed (exit 0, version $($ver.ProductVersion)): $resolved"
+            }
+            finally {
+              $proc.Dispose()
+            }
+          }
+
+          Invoke-ExeExitSmokeTest -ExePath 'publish/release/MailChecker.exe'
+          Invoke-ExeExitSmokeTest -ExePath 'publish/release/MailChecker-Standalone.exe'
+
+          $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ('mailchecker-rename-check-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+          try {
+            $altStandalone = Join-Path $tempDir 'MailChecker-AltName.exe'
+            Copy-Item -LiteralPath 'publish/release/MailChecker-Standalone.exe' -Destination $altStandalone
+            Invoke-ExeExitSmokeTest -ExePath $altStandalone
+          }
+          finally {
+            Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Generate THIRD_PARTY_NOTICES.md from restored packages
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          node scripts/generate-third-party-notices.mjs `
+            --output publish/release/THIRD_PARTY_NOTICES.md `
+            --rid win-x64
+          if ($LASTEXITCODE -ne 0) {
+            throw "scripts/generate-third-party-notices.mjs failed with exit code $LASTEXITCODE"
+          }
+
+          $noticesInfo = Get-Item -LiteralPath 'publish/release/THIRD_PARTY_NOTICES.md'
+          if ($noticesInfo.Length -lt 10000) {
+            throw "Generated THIRD_PARTY_NOTICES.md is unexpectedly small ($($noticesInfo.Length) bytes)."
+          }
+          Write-Host ("Generated THIRD_PARTY_NOTICES.md ({0:N1} KB)" -f ($noticesInfo.Length / 1KB))
+
+      - name: Stage LICENSE, generate SHA256SUMS, and verify release bundle
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $releaseDir = 'publish/release'
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $releaseDir 'LICENSE') -Force
+
+          $hashedAssets = @(
+            'MailChecker.exe',
+            'MailChecker-Standalone.exe',
+            'LICENSE',
+            'THIRD_PARTY_NOTICES.md'
+          )
+
+          $checksumLines = New-Object System.Collections.Generic.List[string]
+          foreach ($asset in $hashedAssets) {
+            $fullPath = Join-Path $releaseDir $asset
+            if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+              throw "Missing release asset before checksum generation: $fullPath"
+            }
+            $hash = (Get-FileHash -LiteralPath $fullPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $checksumLines.Add("$hash  $asset")
+          }
+
+          $shaPath = Join-Path $releaseDir 'SHA256SUMS'
+          $shaContent = ($checksumLines -join "`n") + "`n"
+          [System.IO.File]::WriteAllText($shaPath, $shaContent, [System.Text.UTF8Encoding]::new($false))
+
+          # Independently verify every entry in SHA256SUMS
+          $verifiedLines = (Get-Content -LiteralPath $shaPath -Raw).TrimEnd("`n").Split("`n")
+          if ($verifiedLines.Count -ne $hashedAssets.Count) {
+            throw "SHA256SUMS line count mismatch: expected $($hashedAssets.Count), got $($verifiedLines.Count)."
+          }
+          foreach ($line in $verifiedLines) {
+            if ($line -notmatch '^([0-9a-f]{64})  (.+)$') {
+              throw "Invalid SHA256SUMS line format: $line"
+            }
+            $expectedHash = $Matches[1]
+            $fileName = $Matches[2]
+            $actualHash = (Get-FileHash -LiteralPath (Join-Path $releaseDir $fileName) -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -ne $expectedHash) {
+              throw "Checksum mismatch for ${fileName}: expected $expectedHash, got $actualHash."
+            }
+          }
+
+          $expectedAll = @('LICENSE', 'MailChecker-Standalone.exe', 'MailChecker.exe', 'SHA256SUMS', 'THIRD_PARTY_NOTICES.md')
+          $actualAll = @(Get-ChildItem -LiteralPath $releaseDir -File | Sort-Object Name | ForEach-Object { $_.Name })
+          if (Compare-Object $actualAll $expectedAll) {
+            throw "Unexpected files in ${releaseDir}: $($actualAll -join ', ')"
+          }
+
+          Write-Host 'Verified SHA256SUMS:'
+          Write-Host $shaContent
+
+      - name: Create GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $notes = @'
+          ## Файлы релиза (Windows x64)
+
+          - **`MailChecker.exe`** — компактная однофайловая сборка (*framework-dependent*), требует установленный **.NET 10 Desktop Runtime (x64)**.
+          - **`MailChecker-Standalone.exe`** — автономная однофайловая сборка (*self-contained*), включает .NET 10 внутри и не требует отдельной установки .NET.
+          - **`SHA256SUMS`** — контрольные суммы SHA-256 файлов релиза.
+          - **`THIRD_PARTY_NOTICES.md`** — лицензии и уведомления о правах всех сторонних компонентов (npm, NuGet, WebView2 SDK и .NET 10).
+          - **`LICENSE`** — лицензия MailChecker (MIT).
+
+          ## Установка и запуск
+
+          - Оба файла переносимы и не зависят от имени EXE: **`MailChecker-Standalone.exe`** можно запускать напрямую под своим именем файла (или переименовать/установить как `%LocalAppData%\Programs\MailChecker\MailChecker.exe`).
+          - При установке из репозитория скрипт поддерживает оба варианта:
+            ```powershell
+            powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker-Standalone.exe
+            ```
+          - Настройки и логи хранятся отдельно в `%LocalAppData%\MailChecker`, пароли приложений — только в Windows Credential Manager (`MailChecker:mailbox:*`).
+
+          ## Важные замечания
+
+          - **Microsoft Edge WebView2 Runtime**: не встроен ни в один из EXE (внутри только `WebView2Loader.dll`). Предустановлен в Windows 11 и большинстве сборок Windows 10; при отсутствии фоновая проверка почты и трей продолжают работать, а окно настроек покажет ссылку на официальную загрузку Runtime.
+          - **Неподписанные EXE**: бинарники не имеют цифровой подписи (Authenticode), поэтому Windows SmartScreen может показать предупреждение при первом запуске. Перед запуском сверьте контрольную сумму:
+            ```powershell
+            Get-FileHash .\MailChecker-Standalone.exe -Algorithm SHA256
+            ```
+          '@
+
+          $notesPath = 'publish/release-notes.md'
+          [System.IO.File]::WriteAllText($notesPath, $notes + "`n", [System.Text.UTF8Encoding]::new($false))
+
+          $ghArgs = @(
+            'release', 'create', $env:RELEASE_TAG,
+            'publish/release/MailChecker.exe',
+            'publish/release/MailChecker-Standalone.exe',
+            'publish/release/SHA256SUMS',
+            'publish/release/THIRD_PARTY_NOTICES.md',
+            'publish/release/LICENSE',
+            '--verify-tag',
+            '--title', "MailChecker $($env:RELEASE_TAG)",
+            '--notes-file', $notesPath
+          )
+          if ($env:IS_PRERELEASE -eq 'true') {
+            $ghArgs += '--prerelease'
+          }
+
+          & gh @ghArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release create failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Upload release bundle artifact (manual dry-run only)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mailchecker-win-x64-dry-run
+          path: publish/release/*
+          if-no-files-found: error
+          retention-days: 7
