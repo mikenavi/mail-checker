@@ -1,6 +1,5 @@
 using MailChecker.Core.Localization;
 using MailChecker.Core.Models;
-using MailChecker.Core.Presets;
 
 namespace MailChecker.Linux.UI;
 
@@ -15,7 +14,7 @@ public enum TrayMenuActionKind
     ToggleAutoStart = 6,
     SetMenuSize = 7,
     SetLanguage = 8,
-    ToggleLightTheme = 9,
+    SetSkin = 9,
     Exit = 10
 }
 
@@ -36,7 +35,7 @@ public sealed record TrayMenuNode(
     TrayMenuActionKind ActionKind = TrayMenuActionKind.None,
     string? ActionArg = null,
     string? CountBadge = null,
-    string? AccentColorHex = null,
+    string? PresetId = null,
     bool IsMailboxEnabled = true,
     bool IsError = false,
     bool IsUnreadHighlight = false,
@@ -97,6 +96,11 @@ public static class TrayMenuModelBuilder
         if (mailbox.HasError)
         {
             return mailbox.UnreadCount.HasValue ? $"{mailbox.UnreadCount} (!)" : AppStrings.TrayCountError(language);
+        }
+
+        if (mailbox.State == MailboxConnectionState.Reconnecting)
+        {
+            return mailbox.UnreadCount is > 0 ? $"{mailbox.UnreadCount} …" : "…";
         }
 
         if (mailbox.State == MailboxConnectionState.Pending)
@@ -189,7 +193,6 @@ public static class TrayMenuModelBuilder
 
         foreach (var mailbox in state.Mailboxes)
         {
-            var preset = ProviderPresets.GetById(mailbox.PresetId, language);
             var mutedSuffix = mailbox.NotificationsEnabled ? string.Empty : AppStrings.TrayMutedSuffix(language);
             var countLabel = FormatMenuCount(mailbox, language);
             var displayLabel = string.IsNullOrEmpty(countLabel)
@@ -202,7 +205,7 @@ public static class TrayMenuModelBuilder
                 ActionKind: TrayMenuActionKind.OpenMailbox,
                 ActionArg: mailbox.MailboxId,
                 CountBadge: countLabel,
-                AccentColorHex: preset.AccentColorHex,
+                PresetId: mailbox.PresetId,
                 IsMailboxEnabled: mailbox.Enabled,
                 IsError: mailbox.HasError,
                 IsUnreadHighlight: (mailbox.UnreadCount ?? 0) > 0));
@@ -312,12 +315,18 @@ public static class TrayMenuModelBuilder
             Label: AppStrings.TrayMenuLanguage(lang),
             Children: languageChildren));
 
-        items.Add(new TrayMenuNode(
-            Id: nextId++,
-            Label: AppStrings.TrayMenuLightTheme(lang),
-            ToggleType: TrayMenuToggleType.Checkmark,
-            IsChecked: settings.LightTheme,
-            ActionKind: TrayMenuActionKind.ToggleLightTheme));
+        var skins = new List<TrayMenuNode>();
+        foreach (var skin in Enum.GetValues<AppSkin>())
+        {
+            skins.Add(new TrayMenuNode(
+                Id: nextId++,
+                Label: AppStrings.SkinName(skin, lang),
+                ToggleType: TrayMenuToggleType.Radio,
+                IsChecked: settings.Skin == skin,
+                ActionKind: TrayMenuActionKind.SetSkin,
+                ActionArg: skin.ToString()));
+        }
+        items.Add(new TrayMenuNode(nextId++, AppStrings.TrayMenuTheme(lang), Children: skins));
 
         items.Add(new TrayMenuNode(nextId++, string.Empty, IsSeparator: true));
 

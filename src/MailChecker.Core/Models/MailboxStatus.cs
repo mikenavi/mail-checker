@@ -8,7 +8,8 @@ public enum MailboxConnectionState
     IdleListening = 3,
     PollingReady = 4,
     AuthError = 5,
-    Error = 6
+    Error = 6,
+    Reconnecting = 7
 }
 
 /// <summary>

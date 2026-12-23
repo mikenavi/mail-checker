@@ -87,7 +87,7 @@ internal sealed class LinuxApplicationController : IDisposable
             onMiddleClick: () => HandleMiddleTrayActivate(0, 0),
             onRightClick: () => HandleContextMenuActivate(0, 0),
             onStatusIconEmbeddedChanged: OnX11StatusIconEmbeddedChanged);
-        _gtkTray.ApplyThemeAndMenuSize(_settings.LightTheme, _settings.TrayMenuSize);
+        _gtkTray.ApplyThemeAndMenuSize(_settings);
 
         if (_sessionBus != IntPtr.Zero)
         {
@@ -346,8 +346,13 @@ internal sealed class LinuxApplicationController : IDisposable
                 }
                 break;
 
-            case TrayMenuActionKind.ToggleLightTheme:
-                ToggleLightThemeFromTray();
+            case TrayMenuActionKind.SetSkin:
+                if (Enum.TryParse<AppSkin>(node.ActionArg, out var skin) && skin != _settings.Skin)
+                {
+                    var next = _settings.Clone();
+                    next.Skin = skin;
+                    if (TryCommitFromTray(next)) _mainWindow?.ApplyTheme(skin, fromTray: true);
+                }
                 break;
 
             case TrayMenuActionKind.Exit:
@@ -495,16 +500,6 @@ internal sealed class LinuxApplicationController : IDisposable
         }
     }
 
-    private void ToggleLightThemeFromTray()
-    {
-        var next = _settings.Clone();
-        next.LightTheme = !next.LightTheme;
-        if (TryCommitFromTray(next))
-        {
-            _mainWindow?.ApplyTheme(next.LightTheme, fromTray: true);
-        }
-    }
-
     private bool TryCommitFromTray(AppSettings next)
     {
         try
@@ -531,21 +526,21 @@ internal sealed class LinuxApplicationController : IDisposable
         next.Normalize();
         var previousLanguage = _settings.Language;
         var previousMenuSize = _settings.TrayMenuSize;
-        var previousLightTheme = _settings.LightTheme;
+        var themeChanged = next.Skin != _settings.Skin;
 
         _writer.Save(_settings, next, mailboxId, password);
         _settings = next.Clone();
         AppStrings.CurrentLanguage = _settings.Language;
 
-        if (previousLightTheme != _settings.LightTheme ||
+        if (themeChanged ||
             !string.Equals(previousMenuSize, _settings.TrayMenuSize, StringComparison.OrdinalIgnoreCase))
         {
-            _gtkTray?.ApplyThemeAndMenuSize(_settings.LightTheme, _settings.TrayMenuSize);
+            _gtkTray?.ApplyThemeAndMenuSize(_settings);
         }
 
-        if (previousLightTheme != _settings.LightTheme)
+        if (themeChanged)
         {
-            _mainWindow?.ApplyTheme(_settings.LightTheme);
+            _mainWindow?.ApplyTheme(_settings.Skin);
         }
 
         var restart = mailboxId is not null && !string.IsNullOrEmpty(password)

@@ -1,4 +1,4 @@
-import { Globe, Moon, Sun } from "lucide-react";
+import { Globe } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -22,6 +22,8 @@ import type {
   UpdateGlobalSettingsPayload,
 } from "@/lib/types";
 
+const skinColors = { black: "#09090b", white: "#fafafa", dark: "#2d2d2b" };
+
 interface GlobalSettingsBarProps {
   settings: GlobalSettingsDto;
   trayAvailable?: boolean;
@@ -34,7 +36,6 @@ export function GlobalSettingsBar({
   onUpdate,
 }: GlobalSettingsBarProps) {
   const { language, t } = useI18n();
-  const themeLabel = settings.lightTheme ? t.globalSettings.useDark : t.globalSettings.useLight;
   const pollIntervalOptions = getPollIntervalOptions(language);
 
   const hasMatchingOption = pollIntervalOptions.some(
@@ -143,8 +144,8 @@ export function GlobalSettingsBar({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-3">
-        <span className="hidden min-[960px]:block truncate text-[11px] text-zinc-400">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="hidden min-[1100px]:block truncate text-[11px] text-zinc-400">
           {trayAvailable
             ? t.globalSettings.minimizeToTrayHint
             : t.globalSettings.trayUnavailableHint}
@@ -152,19 +153,40 @@ export function GlobalSettingsBar({
 
         <Separator
           orientation="vertical"
-          className="hidden min-[960px]:block h-4 bg-zinc-800"
+          className="hidden min-[1100px]:block h-4 bg-zinc-800"
         />
 
-        <button
-          id="global-theme"
-          type="button"
-          className="inline-flex size-7 items-center justify-center rounded-md border border-input bg-card hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label={themeLabel}
-          title={themeLabel}
-          onClick={() => onUpdate({ lightTheme: !settings.lightTheme })}
+        <Select
+          value={settings.skin}
+          onValueChange={(skin) => {
+            if (skin === "black" || skin === "white" || skin === "dark") {
+              onUpdate({ skin });
+            }
+          }}
         >
-          {settings.lightTheme ? <Moon size={15} /> : <Sun size={15} />}
-        </button>
+          <SelectTrigger
+            id="global-theme"
+            size="sm"
+            aria-label={t.globalSettings.theme}
+            className="h-7 w-[102px] bg-zinc-900/90 text-xs text-zinc-200"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent position="popper" side="top" align="end" sideOffset={6}>
+            {(["black", "white", "dark"] as const).map((skin) => (
+              <SelectItem key={skin} value={skin} className="text-xs">
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    aria-hidden="true"
+                    className="size-3 rounded-sm border border-foreground/30"
+                    style={{ backgroundColor: skinColors[skin] }}
+                  />
+                  {t.globalSettings.skins[skin]}
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Tooltip>
           <TooltipTrigger asChild>
             <div>

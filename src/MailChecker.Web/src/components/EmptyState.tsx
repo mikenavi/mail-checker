@@ -1,7 +1,8 @@
-import { Mail, Plus, ShieldCheck } from "lucide-react";
+import { Mail, ShieldCheck } from "lucide-react";
+import { ProviderLogo } from "@/components/ProviderLogo";
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/lib/i18n-context";
-import { getProviderDotColor, PRESET_IDS } from "@/lib/presets";
+import { getFallbackPresets, PRESET_IDS } from "@/lib/presets";
 import type { ProviderPresetDto } from "@/lib/types";
 
 interface EmptyStateProps {
@@ -10,7 +11,9 @@ interface EmptyStateProps {
 }
 
 export function EmptyState({ presets, onStartCreate }: EmptyStateProps) {
-  const { t } = useI18n();
+  const { language, t } = useI18n();
+  const sourcePresets =
+    presets.length > 0 ? presets : getFallbackPresets(language);
 
   const orderedIds = [
     PRESET_IDS.gmail,
@@ -21,15 +24,15 @@ export function EmptyState({ presets, onStartCreate }: EmptyStateProps) {
   ];
 
   const orderedPresets = orderedIds
-    .map((id) => presets.find((p) => p.id.toLowerCase() === id))
+    .map((id) => sourcePresets.find((p) => p.id.toLowerCase() === id))
     .filter((p): p is ProviderPresetDto => Boolean(p));
 
-  const list = orderedPresets.length > 0 ? orderedPresets : [...presets];
+  const list = orderedPresets.length > 0 ? orderedPresets : [...sourcePresets];
 
   return (
     <main className="flex flex-1 min-h-0 items-center justify-center bg-background p-6 select-none">
       <div className="flex w-full max-w-[560px] flex-col items-start gap-5">
-        <div className="flex size-10 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-100">
+        <div className="flex size-10 items-center justify-center text-muted-foreground">
           <Mail className="size-5" />
         </div>
 
@@ -54,16 +57,10 @@ export function EmptyState({ presets, onStartCreate }: EmptyStateProps) {
                 className="h-9 gap-2 px-3.5 text-xs font-medium"
                 onClick={() => onStartCreate(preset.id)}
               >
-                {isGmail ? (
-                  <Plus className="size-3.5" />
-                ) : (
-                  <span
-                    className="size-2 shrink-0 rounded-full"
-                    style={{
-                      backgroundColor: getProviderDotColor(preset.id, true),
-                    }}
-                  />
-                )}
+                <ProviderLogo
+                  presetId={preset.id}
+                  className={isGmail ? "text-primary-foreground" : undefined}
+                />
                 {isGmail ? t.emptyState.addGmail : preset.name}
               </Button>
             );

@@ -174,6 +174,58 @@ public sealed class MailMonitorCoordinatorTests
     }
 
     [Fact]
+    public async Task LockedSecretStore_ShowsActionableErrorImmediately()
+    {
+        var box = CreateMailbox("locked", "Locked", ProviderPresets.GmailId);
+        await using var coordinator = new MailMonitorCoordinator(
+            new SyntheticImapClientFactory(), new UnavailableCredentialStore(),
+            backoffPolicy: new ReconnectBackoffPolicy(TimeSpan.FromMinutes(1)));
+        coordinator.ApplySettings(new AppSettings { Mailboxes = [box] });
+        var failed = await WaitUntilStateAsync(coordinator, state => state.ErrorCount == 1);
+        var status = Assert.Single(failed.Mailboxes);
+        Assert.Equal(MailboxConnectionState.AuthError, status.State);
+        Assert.Equal(AppStrings.SecretServiceUnavailable(AppLanguages.English), status.LastError);
+    }
+
+    [Fact]
+    public async Task Reconnect_ShowsErrorOnThirdFailedCheck_AndResetsAfterSuccess()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+        var box = CreateMailbox("retry", "Retry", ProviderPresets.YandexId, useIdle: true);
+        creds.SavePassword(box.Id, box.Username, "pwd");
+        var behavior = factory.Register(box.Id, new SyntheticMailboxBehavior(initialUnread: 4) { SupportsIdle = true });
+        await using var coordinator = new MailMonitorCoordinator(factory, creds,
+            backoffPolicy: new ReconnectBackoffPolicy(TimeSpan.FromMinutes(1)));
+        coordinator.ApplySettings(new AppSettings { Mailboxes = [box] });
+        await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 1);
+        var checkedAt = coordinator.CurrentState.Mailboxes.Single().LastCheckedUtc;
+        for (var i = 0; i < 3; i++)
+            behavior.EnqueueConnectFailure(new ImapCheckException(ImapErrorCode.ProtocolDisconnected));
+        behavior.TriggerIdleDrop();
+        for (var i = 1; i <= 2; i++)
+        {
+            var retry = await WaitUntilStateAsync(coordinator, state =>
+                behavior.ConnectAttempts == i + 1 && state.Mailboxes.Single().State == MailboxConnectionState.Reconnecting);
+            Assert.Equal(0, retry.ErrorCount);
+            Assert.Equal(4, retry.TotalUnread);
+            Assert.Null(retry.Mailboxes.Single().LastError);
+            Assert.Equal(checkedAt, retry.Mailboxes.Single().LastCheckedUtc);
+            coordinator.TriggerManualRefreshAll();
+        }
+        var failed = await WaitUntilStateAsync(coordinator, state => state.ErrorCount == 1);
+        Assert.Equal(4, behavior.ConnectAttempts);
+        Assert.Equal(4, failed.TotalUnread);
+        coordinator.TriggerManualRefreshAll();
+        await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 2);
+        Assert.Equal(0, coordinator.CurrentState.ErrorCount);
+        behavior.TriggerIdleDrop();
+        var next = await WaitUntilStateAsync(coordinator, state =>
+            state.Mailboxes.Single().State == MailboxConnectionState.Reconnecting);
+        Assert.Equal(0, next.ErrorCount);
+    }
+
+    [Fact]
     public async Task IdleConnectionDrop_ReconnectsAutomaticallyAndPreservesBaseline()
     {
         var creds = new InMemoryCredentialStore();
@@ -220,7 +272,9 @@ public sealed class MailMonitorCoordinatorTests
         Assert.False(errorSeen.Task.IsCompleted);
         await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 2);
         behavior.TriggerIdleDrop();
-        await errorSeen.Task.WaitAsync(TimeSpan.FromSeconds(4));
+        await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 3);
+        Assert.False(errorSeen.Task.IsCompleted);
+        Assert.Equal(4, coordinator.CurrentState.TotalUnread);
         Assert.Empty(notifications); // Ложного уведомления при восстановлении нет
     }
 

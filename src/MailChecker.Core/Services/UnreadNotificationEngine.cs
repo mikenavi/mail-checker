@@ -121,6 +121,23 @@ public sealed class UnreadNotificationEngine
         }
     }
 
+    public AggregatedMailState MarkReconnecting(string mailboxId)
+    {
+        lock (_sync)
+        {
+            if (_entries.TryGetValue(mailboxId, out var entry) && entry.Config.Enabled)
+            {
+                entry.State = MailboxConnectionState.Reconnecting;
+                entry.UsingIdle = false;
+                entry.LastError = null;
+                entry.LastErrorCode = null;
+                entry.LastErrorArgument = null;
+            }
+
+            return BuildAggregatedStateUnsafe();
+        }
+    }
+
     public AggregatedMailState MarkChecking(string mailboxId)
     {
         lock (_sync)
@@ -342,6 +359,11 @@ public sealed class UnreadNotificationEngine
         {
             sb.Append(" · ")
               .Append(AppStrings.TrayTooltipErrorCount(state.ErrorCount, language));
+        }
+
+        if (state.Mailboxes.Any(m => m.State == MailboxConnectionState.Reconnecting))
+        {
+            sb.Append(" · ").Append(AppStrings.TrayReconnecting(language));
         }
 
         var unreadAccounts = state.Mailboxes

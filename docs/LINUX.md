@@ -87,10 +87,10 @@ Linux-хост (`src/MailChecker.Linux`) использует общую биз�
 ## Поведение системного трея по окружениям рабочего стола
 
 1. **KDE Plasma (X11 и Wayland), XFCE (StatusNotifier), LXQt, Waybar / Sway / Hyprland**:
-   - Используется `org.kde.StatusNotifierItem` (`/StatusNotifierItem`) + `com.canonical.dbusmenu` (`/MenuBar`) с динамическим рендерингом иконки конверта, бейджа непрочитанных и индикатора ошибки.
+   - Используется `org.kde.StatusNotifierItem` (`/StatusNotifierItem`) + `com.canonical.dbusmenu` (`/MenuBar`) с динамическим рендерингом прозрачной иконки птицы-оригами (белая в обычном состоянии, красная при ошибке) и точкой непрочитанных внизу справа (оранжевая при 1–9, красная при 10+, отсутствует при 0).
    - **ЛКМ (`Activate`)**: открывает список ящиков (на X11 нативное `GtkMenu`, на Wayland компактное всплывающее окно GTK, закрывающееся по клику, Escape или потере фокуса).
    - **СКМ (`SecondaryActivate`)**: открывает первый по порядку активный ящик с непрочитанными письмами и ссылкой веб-почты; если такого нет, открывает список ящиков.
-   - **ПКМ (`Menu` / `ContextMenu`)**: открывает служебное меню (`Check now`, `Manage mailboxes…`, `Sound & notifications`, `Launch on login`, `Menu size`, `Language`, `Light theme`, `Exit`) плюс подменю `Mailboxes` в качестве страховки.
+   - **ПКМ (`Menu` / `ContextMenu`)**: открывает служебное меню (`Check now`, `Manage mailboxes…`, `Sound & notifications`, `Launch on login`, `Menu size`, `Language`, `Theme` (`Black`, `White`, `Dark`), `Exit`) плюс подменю `Mailboxes` в качестве страховки.
 2. **GNOME / Ubuntu (с расширением AppIndicator / KStatusNotifierItem)**:
    - Расширение GNOME обычно открывает `com.canonical.dbusmenu` на любой клик вместо вызова `Activate`, поэтому при обнаружении GNOME/Ubuntu/Unity/Pantheon/Budgie список ящиков автоматически размещается прямо в верхней части `DBusMenu` над служебными командами. СКМ (`SecondaryActivate`) работает там, где расширение его пробрасывает.
 3. **Минимальные X11-окружения без `StatusNotifierWatcher` (i3, Openbox, Awesome и др.)**:

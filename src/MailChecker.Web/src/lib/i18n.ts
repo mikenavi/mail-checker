@@ -63,6 +63,8 @@ export interface Translations {
     checkNow: string;
     checkNowTooltip: string;
     addMailbox: string;
+    backToOverview: string;
+    backToOverviewTooltip: string;
     quitApp: string;
     quitAppTooltip: string;
   };
@@ -78,6 +80,7 @@ export interface Translations {
   mailboxList: {
     asideAriaLabel: string;
     title: string;
+    checkAllAriaLabel: string;
     addMailboxAriaLabel: string;
     addMailboxTooltip: string;
     newMailbox: string;
@@ -87,14 +90,47 @@ export interface Translations {
     doubleClickOpenHint: string;
     notificationsMutedAria: string;
     badgeOff: string;
-    badgeAuthError: string;
-    badgeError: string;
     statusPending: string;
+    reconnecting: string;
     statusChecking: string;
     statusError: string;
     statusPoll: string;
     openMail: string;
+    openMailMissingUrlTooltip: string;
+    actionsAriaLabel: (name: string) => string;
+    menuConfigure: string;
+    menuCheckNow: string;
+    menuMoveUp: string;
+    menuMoveDown: string;
+    menuDelete: string;
+    dragHint: string;
     delete: string;
+  };
+  overview: {
+    title: string;
+    checkingNow: string;
+    lastCheckAt: (time: string) => string;
+    lastAttemptAt: (time: string) => string;
+    waitingFirstCheck: string;
+    allPausedShort: string;
+    unreadHeading: string;
+    unreadSummary: (totalUnread: number, mailboxCount: number) => string;
+    open: string;
+    staleUnreadTooltip: string;
+    errorsHeading: string;
+    configure: string;
+    unknownError: string;
+    allReadTitle: string;
+    allReadDescription: string;
+    otherMailboxesClear: string;
+    pausedTitle: string;
+    pausedDescription: string;
+    initialCheckTitle: string;
+    waitingTitle: string;
+    activeCount: (count: number) => string;
+    idleCount: (count: number) => string;
+    disabledCount: (count: number) => string;
+    settingsHint: string;
   };
   editor: {
     newMailboxHeading: string;
@@ -159,8 +195,8 @@ export interface Translations {
     sound: string;
     notifications: string;
     launchOnStartup: string;
-    useLight: string;
-    useDark: string;
+    theme: string;
+    skins: { black: string; white: string; dark: string };
     languageLabel: string;
     minimizeToTrayHint: string;
     trayUnavailableHint: string;
@@ -226,6 +262,8 @@ const EN_TRANSLATIONS: Translations = {
     checkNow: "Check now",
     checkNowTooltip: "Check all active mailboxes (F5)",
     addMailbox: "Add mailbox",
+    backToOverview: "Overview",
+    backToOverviewTooltip: "Return to mail overview (Esc)",
     quitApp: "Quit",
     quitAppTooltip: "Exit Mail Checker completely (Ctrl+Q)",
   },
@@ -244,23 +282,62 @@ const EN_TRANSLATIONS: Translations = {
   mailboxList: {
     asideAriaLabel: "Mailboxes",
     title: "Mailboxes",
+    checkAllAriaLabel: "Check all mailboxes",
     addMailboxAriaLabel: "Add mailbox",
     addMailboxTooltip: "Add another mailbox",
     newMailbox: "New mailbox",
     draft: "Draft",
     fillDetailsHint: "Fill in the details on the right",
     untitled: "Untitled",
-    doubleClickOpenHint: "Double-click to open webmail",
+    doubleClickOpenHint: "Click for settings, double-click to open webmail",
     notificationsMutedAria: "Notifications muted",
     badgeOff: "Off",
-    badgeAuthError: "Auth",
-    badgeError: "Error",
     statusPending: "pending",
+    reconnecting: "Reconnecting…",
     statusChecking: "checking…",
     statusError: "failed",
     statusPoll: "poll",
     openMail: "Open mail",
+    openMailMissingUrlTooltip: "Webmail URL is not set",
+    actionsAriaLabel: (name) => `Actions for ${name}`,
+    menuConfigure: "Settings",
+    menuCheckNow: "Check mailbox",
+    menuMoveUp: "Move up",
+    menuMoveDown: "Move down",
+    menuDelete: "Delete…",
+    dragHint: "Drag to reorder",
     delete: "Delete",
+  },
+  overview: {
+    title: "Mail overview",
+    checkingNow: "Checking…",
+    lastCheckAt: (time) => `Checked ${time}`,
+    lastAttemptAt: (time) => `Attempted ${time}`,
+    waitingFirstCheck: "Waiting for first check",
+    allPausedShort: "Monitoring paused",
+    unreadHeading: "Unread mail",
+    unreadSummary: (total, boxes) =>
+      `${total} ${total === 1 ? "message" : "messages"} in ${boxes} ${boxes === 1 ? "mailbox" : "mailboxes"}`,
+    open: "Open",
+    staleUnreadTooltip:
+      "Last check failed; showing the previous unread count",
+    errorsHeading: "Needs attention",
+    configure: "Configure",
+    unknownError: "Connection check failed.",
+    allReadTitle: "All caught up",
+    allReadDescription: "No unread mail across your active mailboxes.",
+    otherMailboxesClear: "No unread mail in the other active mailboxes.",
+    pausedTitle: "Monitoring is paused",
+    pausedDescription:
+      "All mailboxes are disabled. Click a mailbox to configure and enable it.",
+    initialCheckTitle: "Checking mailboxes…",
+    waitingTitle: "Waiting for first check",
+    activeCount: (count) =>
+      count === 1 ? "1 active mailbox" : `${count} active mailboxes`,
+    idleCount: (count) => `${count} via IDLE`,
+    disabledCount: (count) => `${count} disabled`,
+    settingsHint:
+      "Click a mailbox for settings or double-click to open webmail.",
   },
   editor: {
     newMailboxHeading: "New mailbox",
@@ -334,8 +411,8 @@ const EN_TRANSLATIONS: Translations = {
     sound: "Sound",
     notifications: "Notifications",
     launchOnStartup: "Start with Windows",
-    useLight: "Switch to light theme",
-    useDark: "Switch to dark theme",
+    theme: "Theme",
+    skins: { black: "Black", white: "White", dark: "Dark" },
     languageLabel: "Interface language",
     minimizeToTrayHint: "Closing minimizes to tray",
     trayUnavailableHint: "No system tray · closing exits",
@@ -416,6 +493,8 @@ const RU_TRANSLATIONS: Translations = {
     checkNow: "Проверить сейчас",
     checkNowTooltip: "Проверить все активные ящики (F5)",
     addMailbox: "Добавить ящик",
+    backToOverview: "К обзору",
+    backToOverviewTooltip: "Вернуться к обзору почты (Esc)",
     quitApp: "Выход",
     quitAppTooltip: "Полностью завершить работу приложения (Ctrl+Q)",
   },
@@ -434,23 +513,63 @@ const RU_TRANSLATIONS: Translations = {
   mailboxList: {
     asideAriaLabel: "Ящики",
     title: "Ящики",
+    checkAllAriaLabel: "Проверить все ящики",
     addMailboxAriaLabel: "Добавить ящик",
     addMailboxTooltip: "Добавить ещё один ящик",
     newMailbox: "Новый ящик",
     draft: "Черновик",
     fillDetailsHint: "Заполните параметры справа",
     untitled: "Без названия",
-    doubleClickOpenHint: "Двойной щелчок открывает почту",
+    doubleClickOpenHint: "Щелчок открывает настройки, двойной щелчок — почту",
     notificationsMutedAria: "Уведомления отключены",
     badgeOff: "Выкл",
-    badgeAuthError: "Вход",
-    badgeError: "Ошибка",
     statusPending: "ожидание",
+    reconnecting: "Переподключение…",
     statusChecking: "проверка…",
     statusError: "сбой",
     statusPoll: "опрос",
     openMail: "Открыть почту",
+    openMailMissingUrlTooltip: "Ссылка веб-почты не указана",
+    actionsAriaLabel: (name) => `Действия для «${name}»`,
+    menuConfigure: "Настройки",
+    menuCheckNow: "Проверить ящик",
+    menuMoveUp: "Переместить выше",
+    menuMoveDown: "Переместить ниже",
+    menuDelete: "Удалить…",
+    dragHint: "Перетащите для изменения порядка",
     delete: "Удалить",
+  },
+  overview: {
+    title: "Обзор почты",
+    checkingNow: "Проверка…",
+    lastCheckAt: (time) => `Проверено в ${time}`,
+    lastAttemptAt: (time) => `Попытка в ${time}`,
+    waitingFirstCheck: "Ожидание первой проверки",
+    allPausedShort: "Проверка на паузе",
+    unreadHeading: "Непрочитанные письма",
+    unreadSummary: (total, boxes) =>
+      `${total} ${pluralizeRu(total, "письмо", "письма", "писем")} в ${boxes} ${pluralizeRu(boxes, "ящике", "ящиках", "ящиках")}`,
+    open: "Открыть",
+    staleUnreadTooltip:
+      "Последняя проверка завершилась ошибкой; показано предыдущее значение",
+    errorsHeading: "Требуют внимания",
+    configure: "Настроить",
+    unknownError: "Не удалось проверить подключение.",
+    allReadTitle: "Все письма прочитаны",
+    allReadDescription: "В активных ящиках нет непрочитанных писем.",
+    otherMailboxesClear: "В остальных активных ящиках новых писем нет.",
+    pausedTitle: "Проверка приостановлена",
+    pausedDescription:
+      "Все ящики отключены. Нажмите на ящик, чтобы настроить и включить его.",
+    initialCheckTitle: "Проверяем ящики…",
+    waitingTitle: "Ожидание первой проверки",
+    activeCount: (count) =>
+      `${count} ${pluralizeRu(count, "активный ящик", "активных ящика", "активных ящиков")}`,
+    idleCount: (count) => `${count} через IDLE`,
+    disabledCount: (count) =>
+      `${count} ${pluralizeRu(count, "отключён", "отключено", "отключено")}`,
+    settingsHint:
+      "Нажмите на ящик, чтобы настроить его. Двойной щелчок откроет почту.",
   },
   editor: {
     newMailboxHeading: "Новый почтовый ящик",
@@ -524,8 +643,8 @@ const RU_TRANSLATIONS: Translations = {
     sound: "Звук",
     notifications: "Уведомления",
     launchOnStartup: "Автозапуск с Windows",
-    useLight: "Включить светлую тему",
-    useDark: "Включить тёмную тему",
+    theme: "Тема",
+    skins: { black: "Чёрная", white: "Белая", dark: "Тёмная" },
     languageLabel: "Язык интерфейса",
     minimizeToTrayHint: "Закрытие окна сворачивает в трей",
     trayUnavailableHint: "Трей недоступен · закрытие завершает работу",

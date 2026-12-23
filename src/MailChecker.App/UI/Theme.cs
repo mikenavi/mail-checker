@@ -9,33 +9,51 @@ namespace MailChecker.App.UI;
 /// </summary>
 internal static class Theme
 {
-    public static bool Light { get; set; }
-    public static Color Canvas => Light ? Color.FromArgb(250,250,250) : Color.FromArgb(9, 9, 11);
-    public static Color Surface => Light ? Color.FromArgb(255,255,255) : Color.FromArgb(24, 24, 27);
-    public static Color SurfaceHover => Light ? Color.FromArgb(237,237,240) : Color.FromArgb(39, 39, 42);
-    public static Color SurfacePressed => Light ? Color.FromArgb(228,228,231) : Color.FromArgb(50, 50, 56);
+    public static AppSkin Skin { get; set; }
+    public static bool Light => Skin == AppSkin.White;
+    public static Color Canvas => Skin == AppSkin.Dark
+        ? ColorTranslator.FromHtml("#2d2d2b")
+        : Light ? Color.FromArgb(250,250,250) : Color.FromArgb(9, 9, 11);
+    public static Color Surface => Skin == AppSkin.Dark
+        ? ColorTranslator.FromHtml("#3a3a37")
+        : Light ? Color.FromArgb(255,255,255) : Color.FromArgb(24, 24, 27);
+    public static Color SurfaceHover => Skin == AppSkin.Dark
+        ? ColorTranslator.FromHtml("#4a4945")
+        : Light ? Color.FromArgb(237,237,240) : Color.FromArgb(39, 39, 42);
+    public static Color SurfacePressed => Skin == AppSkin.Dark
+        ? ColorTranslator.FromHtml("#55544f")
+        : Light ? Color.FromArgb(228,228,231) : Color.FromArgb(50, 50, 56);
 
     // Границы
-    public static Color Border => Light ? Color.FromArgb(228,228,231) : Color.FromArgb(39, 39, 42);
-    public static Color BorderStrong => Light ? Color.FromArgb(207,207,213) : Color.FromArgb(63, 63, 70);
-    public static Color BorderHover => Light ? Color.FromArgb(161,161,170) : Color.FromArgb(82, 82, 91);
+    public static Color Border => Skin == AppSkin.Dark
+        ? ColorTranslator.FromHtml("#3e3e3a")
+        : Light ? Color.FromArgb(228,228,231) : Color.FromArgb(39, 39, 42);
+    public static Color BorderStrong => Skin == AppSkin.Dark
+        ? ColorTranslator.FromHtml("#4a4945")
+        : Light ? Color.FromArgb(207,207,213) : Color.FromArgb(63, 63, 70);
 
     // Типографика
-    public static Color TextPrimary => Light ? Color.FromArgb(24,24,27) : Color.FromArgb(250, 250, 250);
-    public static Color TextSecondary => Light ? Color.FromArgb(82,82,91) : Color.FromArgb(161, 161, 170);
-    public static Color TextMuted => Light ? Color.FromArgb(96,96,105) : Color.FromArgb(148, 148, 158);
-    public static Color TextDisabled => Light ? Color.FromArgb(113,113,122) : Color.FromArgb(99, 99, 107);
+    public static Color TextPrimary => Skin == AppSkin.Dark
+        ? ColorTranslator.FromHtml("#f3f2ee")
+        : Light ? Color.FromArgb(24,24,27) : Color.FromArgb(250, 250, 250);
+    public static Color TextSecondary => Skin == AppSkin.Dark
+        ? ColorTranslator.FromHtml("#a8a69e")
+        : Light ? Color.FromArgb(82,82,91) : Color.FromArgb(161, 161, 170);
+    public static Color TextMuted => Skin == AppSkin.Dark
+        ? ColorTranslator.FromHtml("#a8a69e")
+        : Light ? Color.FromArgb(96,96,105) : Color.FromArgb(148, 148, 158);
+    public static Color TextDisabled => Skin == AppSkin.Dark
+        ? ColorTranslator.FromHtml("#64625c")
+        : Light ? Color.FromArgb(113,113,122) : Color.FromArgb(99, 99, 107);
 
     // Первичная светлая кнопка и акценты
     public static readonly Color PrimaryBg = Color.FromArgb(250, 250, 250);      // #FAFAFA (zinc-50)
     public static readonly Color PrimaryFg = Color.FromArgb(9, 9, 11);           // #09090B (zinc-950)
 
-    // Семантика для трея и бейджей
-    public static readonly Color UnreadBg = Color.FromArgb(220, 38, 38);         // #DC2626 (red-600)
-    public static readonly Color UnreadFg = Color.FromArgb(250, 250, 250);       // #FAFAFA
-    public static readonly Color WarningDot = Color.FromArgb(245, 158, 11);      // #F59E0B (amber-500)
-    public static readonly Color WarningBadgeFg = Color.FromArgb(9, 9, 11);      // #09090B
-    public static Color ErrorText => Light ? Color.FromArgb(185,28,28) : Color.FromArgb(252, 165, 165);
+    // Семантика ошибок в меню трея
+    public static Color ErrorText => Skin == AppSkin.Dark
+        ? ColorTranslator.FromHtml("#f4abab")
+        : Light ? Color.FromArgb(185,28,28) : Color.FromArgb(252, 165, 165);
 
     // Шрифты для меню трея и fallback-экрана
     public static Font FontTitle { get; } = new("Segoe UI Semibold", 11.5f, FontStyle.Regular, GraphicsUnit.Point);
@@ -72,48 +90,6 @@ internal static class Theme
     {
         var dpi = deviceDpi > 0 ? deviceDpi : 96;
         return (int)Math.Round(px96 * (dpi / 96f));
-    }
-
-    public static Color ParseHex(string? hex, Color fallback)
-    {
-        if (string.IsNullOrWhiteSpace(hex))
-        {
-            return fallback;
-        }
-
-        try
-        {
-            return ColorTranslator.FromHtml(hex);
-        }
-        catch
-        {
-            return fallback;
-        }
-    }
-
-    /// <summary>
-    /// Возвращает хорошо читаемую на тёмной поверхности точку-индикатор провайдера.
-    /// </summary>
-    public static Color ResolveProviderDotColor(string? accentHex, bool enabled)
-    {
-        if (!enabled)
-        {
-            return BorderHover;
-        }
-
-        var color = ParseHex(accentHex, TextSecondary);
-
-        // Тёмные или слишком насыщенные цвета провайдеров слегка высветляем для контраста на zinc-900.
-        var luminance = (0.2126 * color.R + 0.7152 * color.G + 0.0722 * color.B) / 255.0;
-        if (luminance < 0.36)
-        {
-            var r = Math.Min(255, (int)Math.Round(color.R + (255 - color.R) * 0.32));
-            var g = Math.Min(255, (int)Math.Round(color.G + (255 - color.G) * 0.32));
-            var b = Math.Min(255, (int)Math.Round(color.B + (255 - color.B) * 0.32));
-            return Color.FromArgb(r, g, b);
-        }
-
-        return color;
     }
 
     public static GraphicsPath CreateRoundedRectPath(RectangleF rect, float radius)
@@ -217,6 +193,9 @@ internal sealed class CleanMenuRenderer : ToolStripProfessionalRenderer
         e.Graphics.DrawLine(pen, insetX, y, Math.Max(insetX, e.Item.Width - insetX), y);
     }
 
+    // Leave room inside the hover background and avoid the native checkmark gutter.
+    private const int MailboxInset96 = 11;
+
     protected override void OnRenderItemImage(ToolStripItemImageRenderEventArgs e)
     {
         if (e.Image is null)
@@ -227,7 +206,8 @@ internal sealed class CleanMenuRenderer : ToolStripProfessionalRenderer
 
         var rect = e.ImageRectangle;
         var centeredY = (e.Item.Height - rect.Height) / 2;
-        var centeredRect = new Rectangle(rect.X, centeredY, rect.Width, rect.Height);
+        var x = e.Item.Tag is TrayMenuCountTone ? Theme.Scale(MailboxInset96, e.ToolStrip?.DeviceDpi ?? 96) : rect.X;
+        var centeredRect = new Rectangle(x, centeredY, rect.Width, rect.Height);
         base.OnRenderItemImage(new ToolStripItemImageRenderEventArgs(
             e.Graphics,
             e.Item,
@@ -292,6 +272,18 @@ internal sealed class CleanMenuRenderer : ToolStripProfessionalRenderer
 
             var isShortcutText = !string.IsNullOrEmpty(menuItem.ShortcutKeyDisplayString) &&
                                  string.Equals(e.Text, menuItem.ShortcutKeyDisplayString, StringComparison.Ordinal);
+
+            if (menuItem.Tag is TrayMenuCountTone && menuItem.Image is { } logo)
+            {
+                var dpi = e.ToolStrip?.DeviceDpi ?? 96;
+                var inset = Theme.Scale(MailboxInset96, dpi);
+                var left = inset + logo.Width + Theme.Scale(7, dpi);
+                e.TextFormat |= TextFormatFlags.NoPadding;
+                if (isShortcutText)
+                    e.TextFormat |= TextFormatFlags.Right;
+                var width = isShortcutText ? menuItem.Width - left - inset : column.Right - left;
+                e.TextRectangle = new Rectangle(left, 0, width, menuItem.Height);
+            }
 
             if (!menuItem.Enabled)
             {

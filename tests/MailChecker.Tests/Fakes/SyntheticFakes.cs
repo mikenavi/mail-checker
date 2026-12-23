@@ -7,6 +7,23 @@ using MailChecker.Core.Services;
 
 namespace MailChecker.Tests.Fakes;
 
+internal sealed class UnavailableCredentialStore : ICredentialStore
+{
+    public void SavePassword(string mailboxId, string username, string password) =>
+        throw new SecretStoreException(AppStrings.SecretServiceUnavailable(AppLanguages.English));
+
+    public bool TryGetPassword(string mailboxId, out string? password)
+    {
+        password = null;
+        throw new SecretStoreException(AppStrings.SecretServiceUnavailable(AppLanguages.English));
+    }
+
+    public bool HasPassword(string mailboxId) => false;
+
+    public void DeletePassword(string mailboxId) =>
+        throw new SecretStoreException(AppStrings.SecretServiceUnavailable(AppLanguages.English));
+}
+
 internal sealed class InMemoryCredentialStore : ICredentialStore
 {
     private readonly ConcurrentDictionary<string, string> _passwords = new(StringComparer.OrdinalIgnoreCase);

@@ -280,15 +280,15 @@ public sealed class AppLifecycleAndPathsTests
     }
 
     [Fact]
-    public void AssemblyVersion_IsExplicitly1_1_0()
+    public void AssemblyVersion_IsExplicitly1_2_0()
     {
         var assembly = typeof(AppPaths).Assembly;
-        Assert.Equal(new Version(1, 1, 0, 0), assembly.GetName().Version);
+        Assert.Equal(new Version(1, 2, 0, 0), assembly.GetName().Version);
 
         var fileVersion = assembly.GetCustomAttribute<AssemblyFileVersionAttribute>()?.Version;
-        Assert.Equal("1.1.0.0", fileVersion);
+        Assert.Equal("1.2.0.0", fileVersion);
 
         var infoVersion = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        Assert.Equal("1.1.0", infoVersion);
+        Assert.Equal("1.2.0", infoVersion);
     }
 }

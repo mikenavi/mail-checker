@@ -353,8 +353,18 @@ public static class AppStrings
             ? Pick(language, "Launch on login", "Автозапуск при входе")
             : Pick(language, "Launch on Windows startup", "Автозапуск с Windows");
 
-    public static string TrayMenuLightTheme(string? language = null) =>
-        Pick(language, "Light theme", "Светлая тема");
+    public static string TrayReconnecting(string? language = null) =>
+        Pick(language, "Reconnecting…", "Переподключение…");
+
+    public static string TrayMenuTheme(string? language = null) =>
+        Pick(language, "Theme", "Тема");
+
+    public static string SkinName(AppSkin skin, string? language = null) => skin switch
+    {
+        AppSkin.White => Pick(language, "White", "Белая"),
+        AppSkin.Dark => Pick(language, "Dark", "Тёмная"),
+        _ => Pick(language, "Black", "Чёрная")
+    };
 
     public static string TrayMenuMailboxes(string? language = null) =>
         Pick(language, "Mailboxes", "Ящики");

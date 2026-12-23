@@ -1,3 +1,4 @@
+using MailChecker.Core.Presets;
 using System.Runtime.InteropServices;
 using MailChecker.Core.Localization;
 using MailChecker.Core.Models;
@@ -57,20 +58,20 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
         }
     }
 
-    public void ApplyThemeAndMenuSize(bool lightTheme, string menuSize)
+    public void ApplyThemeAndMenuSize(AppSettings settings)
     {
         if (_disposed || _cssProvider == IntPtr.Zero)
         {
             return;
         }
 
-        var spec = TrayMenuSizes.GetSpec(menuSize);
-        var bg = lightTheme ? "#ffffff" : "#18181b";
-        var hoverBg = lightTheme ? "#ededf0" : "#27272a";
-        var border = lightTheme ? "#cfd0d5" : "#3f3f46";
-        var fg = lightTheme ? "#18181b" : "#fafafa";
-        var fgMuted = lightTheme ? "#575760" : "#a1a1aa";
-        var errFg = lightTheme ? "#b91c1c" : "#fca5a5";
+        var spec = TrayMenuSizes.GetSpec(settings.TrayMenuSize);
+        var (bg, hoverBg, border, fg, fgMuted, errFg) = settings.Skin switch
+        {
+            AppSkin.White => ("#ffffff", "#ededf0", "#cfd0d5", "#18181b", "#575760", "#b91c1c"),
+            AppSkin.Dark => ("#3a3a37", "#4a4945", "#4a4945", "#f3f2ee", "#a8a69e", "#f4abab"),
+            _ => ("#18181b", "#27272a", "#3f3f46", "#fafafa", "#a1a1aa", "#fca5a5")
+        };
         var fontPt = spec.FontSizePt.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
         var padY = Math.Max(3, spec.ItemVerticalPadding96 + 2);
 
@@ -386,9 +387,9 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
         var item = GtkNative.gtk_menu_item_new();
         var row = GtkNative.gtk_box_new(GtkNative.GtkOrientationHorizontal, 8);
 
-        var dotSize = Math.Clamp(iconSize, 12, 20);
-        var dotRgba = LinuxIconRenderer.RenderMenuDotRgba(node.AccentColorHex, node.IsMailboxEnabled, node.IsError, dotSize);
-        var pixbuf = GtkNative.CreatePixbufFromRgba(dotRgba, dotSize, dotSize);
+        var logoSize = Math.Clamp(iconSize, 12, 20);
+        var logoRgba = ProviderMenuIcon.ReadRgba(node.PresetId, node.IsMailboxEnabled, logoSize);
+        var pixbuf = GtkNative.CreatePixbufFromRgba(logoRgba, logoSize, logoSize);
         if (pixbuf != IntPtr.Zero)
         {
             var image = GtkNative.gtk_image_new_from_pixbuf(pixbuf);
@@ -484,8 +485,8 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
             var row = GtkNative.gtk_box_new(GtkNative.GtkOrientationHorizontal, 8);
             if (node.ActionKind == TrayMenuActionKind.OpenMailbox)
             {
-                var dotRgba = LinuxIconRenderer.RenderMenuDotRgba(node.AccentColorHex, node.IsMailboxEnabled, node.IsError, iconSize);
-                var pixbuf = GtkNative.CreatePixbufFromRgba(dotRgba, iconSize, iconSize);
+                var logoRgba = ProviderMenuIcon.ReadRgba(node.PresetId, node.IsMailboxEnabled, iconSize);
+                var pixbuf = GtkNative.CreatePixbufFromRgba(logoRgba, iconSize, iconSize);
                 if (pixbuf != IntPtr.Zero)
                 {
                     var img = GtkNative.gtk_image_new_from_pixbuf(pixbuf);

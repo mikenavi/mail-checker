@@ -31,21 +31,68 @@ public sealed class WebViewBridgeAndAssetsTests
         }
     }
 
-    private sealed class UnavailableCredentialStore : ICredentialStore
+    [Theory]
+    [InlineData(false, false, AppSkin.Black)]
+    [InlineData(false, true, AppSkin.Dark)]
+    [InlineData(true, false, AppSkin.White)]
+    [InlineData(true, true, AppSkin.White)]
+    public void LegacyAppearance_LoadsAsOneSkin(bool lightTheme, bool useT3Palette, AppSkin expected)
     {
-        public void SavePassword(string mailboxId, string username, string password) =>
-            throw new SecretStoreException(AppStrings.SecretServiceUnavailable(AppLanguages.English));
+        var json = JsonSerializer.Serialize(new { lightTheme, useT3Palette });
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var settings = JsonSerializer.Deserialize<AppSettings>(json, options)!;
+        Assert.Equal(expected, settings.Skin);
+        var saved = JsonSerializer.Serialize(settings, options);
+        Assert.DoesNotContain("lightTheme", saved);
+        Assert.DoesNotContain("useT3Palette", saved);
+    }
 
-        public bool TryGetPassword(string mailboxId, out string? password)
+    [Fact]
+    public async Task SkinSelection_PersistsThroughBridge()
+    {
+        var settings = new AppSettings();
+        var creds = new InMemoryCredentialStore();
+        await using var coordinator = new MailMonitorCoordinator(new SyntheticImapClientFactory(), creds);
+        using var bridge = new WebViewBridge(settings, coordinator.CurrentState, creds, new CapturingWebLauncher(),
+            coordinator, new CapturingTestLogger(), (next, _, _) => settings = next.Clone(), () => { }, _ => { });
+        await bridge.HandleIncomingMessageAsync("""{"type":"ready"}""");
+        await bridge.HandleIncomingMessageAsync("""{"type":"updateGlobalSettings","requestId":"1","payload":{"skin":"dark"}}""");
+        Assert.Equal(AppSkin.Dark, settings.Skin);
+        await bridge.HandleIncomingMessageAsync("""{"type":"updateGlobalSettings","requestId":"2","payload":{"skin":"white"}}""");
+        Assert.Equal(AppSkin.White, settings.Skin);
+    }
+
+    [Fact]
+    public async Task MoveMailbox_PersistsOrderAndUpdatesTrayWithoutChangingCredentials()
+    {
+        var settings = new AppSettings
         {
-            password = null;
-            throw new SecretStoreException(AppStrings.SecretServiceUnavailable(AppLanguages.English));
-        }
-
-        public bool HasPassword(string mailboxId) => false;
-
-        public void DeletePassword(string mailboxId) =>
-            throw new SecretStoreException(AppStrings.SecretServiceUnavailable(AppLanguages.English));
+            Mailboxes = new[] { "a", "b", "c" }.Select(id => new MailboxConfig
+            {
+                Id = id, Username = id + "@example.test", Enabled = false
+            }).ToList()
+        };
+        var creds = new InMemoryCredentialStore();
+        var logger = new CapturingTestLogger();
+        await using var coordinator = new MailMonitorCoordinator(new SyntheticImapClientFactory(), creds);
+        coordinator.ApplySettings(settings);
+        var saves = 0;
+        using var bridge = new WebViewBridge(settings, coordinator.CurrentState, creds, new CapturingWebLauncher(),
+            coordinator, logger, (next, id, password) =>
+            {
+                Assert.Null(id);
+                Assert.Null(password);
+                settings = next;
+                saves++;
+                coordinator.ApplySettings(next);
+            }, () => { }, _ => { });
+        await bridge.HandleIncomingMessageAsync("""{"type":"ready"}""");
+        await bridge.HandleIncomingMessageAsync("""{"type":"moveMailbox","requestId":"1","payload":{"mailboxId":"c","targetId":"a"}}""");
+        Assert.Equal(new[] { "c", "a", "b" }, settings.Mailboxes.Select(m => m.Id));
+        await bridge.HandleIncomingMessageAsync("""{"type":"moveMailbox","requestId":"2","payload":{"mailboxId":"a","targetId":"b"}}""");
+        await bridge.HandleIncomingMessageAsync("""{"type":"moveMailbox","requestId":"3","payload":{"mailboxId":"a","targetId":"gone"}}""");
+        Assert.Equal(2, saves);
+        Assert.Equal(new[] { "c", "b", "a" }, coordinator.CurrentState.Mailboxes.Select(m => m.MailboxId));
     }
 
     [Theory]

@@ -43,7 +43,7 @@ internal sealed class LinuxMainWindow : IDisposable
     private IntPtr _webView;
     private IntPtr _fallbackBox;
     private string _language;
-    private bool _lightTheme;
+    private AppSkin _skin;
     private bool _trayAvailable;
     private FallbackKind _activeFallback = FallbackKind.None;
     private int _crashReloadAttempts;
@@ -66,7 +66,7 @@ internal sealed class LinuxMainWindow : IDisposable
         _logger = logger;
         _onQuitApplication = onQuitApplication;
         _language = AppLanguages.Normalize(initialSettings.Language);
-        _lightTheme = initialSettings.LightTheme;
+        _skin = initialSettings.Skin;
         _trayAvailable = trayAvailable;
 
         _assets = new EmbeddedWebAssets(
@@ -192,25 +192,25 @@ internal sealed class LinuxMainWindow : IDisposable
         _bridge.SyncLanguage(_language);
     }
 
-    public void ApplyTheme(bool lightTheme, bool fromTray = false)
+    public void ApplyTheme(AppSkin skin, bool fromTray = false)
     {
         if (_disposed)
         {
             return;
         }
 
-        _lightTheme = lightTheme;
-        ApplyNativeGtkTheme(_lightTheme);
+        _skin = skin;
+        ApplyNativeGtkTheme(_skin == AppSkin.White);
 
         if (_webView != IntPtr.Zero)
         {
-            var bg = GetCanvasRgba(_lightTheme);
+            var bg = GetCanvasRgba();
             WebKitNative.webkit_web_view_set_background_color(_webView, ref bg);
         }
 
         if (fromTray)
         {
-            _bridge.SyncTheme(_lightTheme);
+            _bridge.SyncTheme(_skin);
         }
     }
 
@@ -238,7 +238,7 @@ internal sealed class LinuxMainWindow : IDisposable
         GtkNative.gtk_widget_set_size_request(_window, 800, 540);
         GtkNative.gtk_window_set_position(_window, GtkNative.GtkWinPosCenter);
 
-        var iconRgba = LinuxIconRenderer.RenderAppIconRgba(48);
+        var iconRgba = LinuxIconRenderer.RenderAppIconRgba();
         var iconPixbuf = GtkNative.CreatePixbufFromRgba(iconRgba, 48, 48);
         if (iconPixbuf != IntPtr.Zero)
         {
@@ -249,7 +249,7 @@ internal sealed class LinuxMainWindow : IDisposable
         _rootContainer = GtkNative.gtk_box_new(GtkNative.GtkOrientationVertical, 0);
         GtkNative.gtk_container_add(_window, _rootContainer);
 
-        ApplyNativeGtkTheme(_lightTheme);
+        ApplyNativeGtkTheme(_skin == AppSkin.White);
 
         GtkEventCallback onDeleteEvent = OnWindowDeleteEvent;
         _windowDelegates.Add(onDeleteEvent);
@@ -394,7 +394,7 @@ internal sealed class LinuxMainWindow : IDisposable
                 IntPtr.Zero,
                 0);
 
-            var bg = GetCanvasRgba(_lightTheme);
+            var bg = GetCanvasRgba();
             WebKitNative.webkit_web_view_set_background_color(_webView, ref bg);
 
             GtkNative.gtk_box_pack_start(_rootContainer, _webView, 1, 1, 0);
@@ -820,9 +820,12 @@ internal sealed class LinuxMainWindow : IDisposable
         }
     }
 
-    private static GdkRGBA GetCanvasRgba(bool lightTheme) => lightTheme
-        ? new GdkRGBA { Red = 250 / 255.0, Green = 250 / 255.0, Blue = 250 / 255.0, Alpha = 1.0 }
-        : new GdkRGBA { Red = 9 / 255.0, Green = 9 / 255.0, Blue = 11 / 255.0, Alpha = 1.0 };
+    private GdkRGBA GetCanvasRgba() => _skin switch
+    {
+        AppSkin.Dark => new GdkRGBA { Red = 45 / 255.0, Green = 45 / 255.0, Blue = 43 / 255.0, Alpha = 1.0 },
+        AppSkin.White => new GdkRGBA { Red = 250 / 255.0, Green = 250 / 255.0, Blue = 250 / 255.0, Alpha = 1.0 },
+        _ => new GdkRGBA { Red = 9 / 255.0, Green = 9 / 255.0, Blue = 11 / 255.0, Alpha = 1.0 }
+    };
 
     public void Dispose()
     {

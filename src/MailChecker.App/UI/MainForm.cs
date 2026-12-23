@@ -162,7 +162,7 @@ internal sealed class MainForm : Form
         ForeColor = Theme.TextPrimary;
         if (IsHandleCreated) NativeDarkMode.ApplyWindowDarkChrome(Handle);
         if (_webView is not null) _webView.DefaultBackgroundColor = Theme.Canvas;
-        if (fromTray) _bridge.SyncTheme(Theme.Light);
+        if (fromTray) _bridge.SyncTheme(Theme.Skin);
     }
 
     public void SyncTrayMenuSize(string menuSize)

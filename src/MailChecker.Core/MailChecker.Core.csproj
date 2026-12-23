@@ -6,6 +6,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Icons/*.rgba;Icons/*.alpha" WithCulture="false" LogicalName="Icons.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Presets/Icons/*.rgba" WithCulture="false" LogicalName="MenuIcons.%(Filename)%(Extension)" />
     <PackageReference Include="MailKit" Version="4.18.2" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
   </ItemGroup>

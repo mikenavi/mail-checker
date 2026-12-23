@@ -1,6 +1,25 @@
-import { BellOff, ExternalLink, Plus, Trash2 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { type DragEvent, useEffect, useState } from "react";
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  BellOff,
+  MoreVertical,
+  Plus,
+  RefreshCw,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
+import { UnreadCount } from "@/components/UnreadCount";
+import { ProviderLogo } from "@/components/ProviderLogo";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Tooltip,
@@ -8,127 +27,175 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useI18n } from "@/lib/i18n-context";
-import {
-  formatShortLocalTime,
-  getProviderDotColor,
-} from "@/lib/presets";
+import { formatShortLocalTime, PRESET_IDS } from "@/lib/presets";
 import type { MailboxEntryDto, MailboxSnapshotDto } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 interface MailboxListProps {
   mailboxes: readonly MailboxEntryDto[];
   snapshotsById: ReadonlyMap<string, MailboxSnapshotDto>;
-  selectedMailboxId: string | null;
+  editingMailboxId: string | null;
   isCreating: boolean;
-  onSelectMailbox: (mailboxId: string) => void;
+  draftPresetId?: string;
+  activeMailboxCount: number;
+  isAnyChecking: boolean;
+  isBusy?: boolean;
+  onConfigureMailbox: (mailboxId: string) => void;
   onStartCreate: () => void;
+  onRefreshAll: () => void;
+  onRefreshMailbox: (mailboxId: string) => void;
+  onMove: (mailboxId: string, targetId: string) => Promise<void> | void;
   onOpenWebmail: (mailboxId: string, url: string) => void;
   onRequestDelete: (entry: MailboxEntryDto) => void;
+}
+
+interface DropIndicator {
+  mailboxId: string;
+  position: "before" | "after";
+}
+
+function resolveDropTargetId(
+  mailboxes: readonly MailboxEntryDto[],
+  sourceId: string,
+  hoverId: string,
+  position: "before" | "after"
+): string | null {
+  const fromIndex = mailboxes.findIndex((m) => m.config.id === sourceId);
+  const hoverIndex = mailboxes.findIndex((m) => m.config.id === hoverId);
+  if (fromIndex < 0 || hoverIndex < 0 || fromIndex === hoverIndex) {
+    return null;
+  }
+
+  const destIndex =
+    fromIndex < hoverIndex
+      ? position === "before"
+        ? hoverIndex - 1
+        : hoverIndex
+      : position === "before"
+        ? hoverIndex
+        : hoverIndex + 1;
+
+  if (destIndex === fromIndex || destIndex < 0 || destIndex >= mailboxes.length) {
+    return null;
+  }
+
+  return mailboxes[destIndex].config.id;
 }
 
 export function MailboxList({
   mailboxes,
   snapshotsById,
-  selectedMailboxId,
+  editingMailboxId,
   isCreating,
-  onSelectMailbox,
+  draftPresetId,
+  activeMailboxCount,
+  isAnyChecking,
+  isBusy = false,
+  onConfigureMailbox,
   onStartCreate,
+  onRefreshAll,
+  onRefreshMailbox,
+  onMove,
   onOpenWebmail,
   onRequestDelete,
 }: MailboxListProps) {
   const { language, t } = useI18n();
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(
+    null
+  );
+  const [isMoving, setIsMoving] = useState(false);
 
-  const selectedEntry =
-    !isCreating && selectedMailboxId
-      ? mailboxes.find((m) => m.config.id === selectedMailboxId) ?? null
-      : null;
+  useEffect(() => {
+    setDraggingId(null);
+    setDropIndicator(null);
+  }, [mailboxes]);
 
-  const renderCountBadge = (
-    entry: MailboxEntryDto,
-    snapshot: MailboxSnapshotDto | undefined,
-    isSelected: boolean
+  const canReorder = mailboxes.length > 1 && !isMoving && !isBusy;
+
+  const handleMove = async (mailboxId: string, targetId: string) => {
+    if (isMoving || isBusy || mailboxId === targetId) return;
+    setIsMoving(true);
+    try {
+      await onMove(mailboxId, targetId);
+    } finally {
+      setIsMoving(false);
+    }
+  };
+
+  const handleDragStart = (
+    e: DragEvent<HTMLLIElement>,
+    mailboxId: string
   ) => {
-    if (!entry.config.enabled) {
-      return (
-        <Badge
-          variant="outline"
-          className="h-5 border-zinc-800 bg-zinc-900 px-1.5 text-[11px] font-medium text-zinc-400"
-        >
-          {t.mailboxList.badgeOff}
-        </Badge>
-      );
+    if (
+      !canReorder ||
+      (e.target instanceof Element && e.target.closest("button"))
+    ) {
+      e.preventDefault();
+      return;
     }
 
-    if (!snapshot || snapshot.state === "pending") {
-      return (
-        <Badge
-          variant="secondary"
-          className="h-5 bg-zinc-900 px-1.5 text-[11px] text-zinc-400 tabular-nums"
-        >
-          …
-        </Badge>
-      );
-    }
+    setDraggingId(mailboxId);
+    setDropIndicator(null);
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", mailboxId);
+  };
 
-    const unread = snapshot.unreadCount;
+  const handleDragOver = (
+    e: DragEvent<HTMLLIElement>,
+    hoverId: string
+  ) => {
+    if (!draggingId || !canReorder) return;
 
-    if (snapshot.hasError && unread === null) {
-      return (
-        <Badge
-          variant="outline"
-          className="h-5 border-red-900/80 bg-red-950/70 px-1.5 text-[11px] font-medium text-red-300"
-        >
-          {snapshot.state === "authError"
-            ? t.mailboxList.badgeAuthError
-            : t.mailboxList.badgeError}
-        </Badge>
-      );
-    }
-
-    const count = unread ?? 0;
-    if (count > 0) {
-      const label = count > 999 ? "999+" : String(count);
-      if (snapshot.hasError) {
-        return (
-          <Badge className="h-5 min-w-[22px] justify-center border-transparent bg-amber-500 px-1.5 text-[11px] font-semibold text-zinc-950 tabular-nums">
-            {label}
-          </Badge>
-        );
+    if (draggingId === hoverId) {
+      if (dropIndicator !== null) {
+        setDropIndicator(null);
       }
-
-      return (
-        <Badge className="h-5 min-w-[22px] justify-center border-transparent bg-red-600 px-1.5 text-[11px] font-semibold text-zinc-50 tabular-nums">
-          {label}
-        </Badge>
-      );
+      return;
     }
 
-    if (snapshot.hasError) {
-      return (
-        <Badge
-          variant="outline"
-          className="h-5 border-red-900/80 bg-red-950/70 px-1.5 text-[11px] font-medium text-red-300"
-        >
-          {snapshot.state === "authError"
-            ? t.mailboxList.badgeAuthError
-            : t.mailboxList.badgeError}
-        </Badge>
-      );
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position: "before" | "after" =
+      e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+    const targetId = resolveDropTargetId(mailboxes, draggingId, hoverId, position);
+
+    if (!targetId) {
+      if (dropIndicator !== null) {
+        setDropIndicator(null);
+      }
+      return;
     }
 
-    return (
-      <Badge
-        variant="secondary"
-        className={cn(
-          "h-5 min-w-[22px] justify-center px-1.5 text-[11px] font-medium tabular-nums",
-          isSelected
-            ? "bg-zinc-950/80 text-zinc-300"
-            : "bg-zinc-800/80 text-zinc-400"
-        )}
-      >
-        0
-      </Badge>
-    );
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (
+      dropIndicator?.mailboxId !== hoverId ||
+      dropIndicator.position !== position
+    ) {
+      setDropIndicator({ mailboxId: hoverId, position });
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLLIElement>, hoverId: string) => {
+    e.preventDefault();
+    const sourceId = draggingId || e.dataTransfer.getData("text/plain");
+    const rect = e.currentTarget.getBoundingClientRect();
+    const position: "before" | "after" =
+      e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+
+    setDraggingId(null);
+    setDropIndicator(null);
+
+    if (!sourceId || !canReorder) return;
+    const targetId = resolveDropTargetId(mailboxes, sourceId, hoverId, position);
+    if (targetId) {
+      void handleMove(sourceId, targetId);
+    }
+  };
+
+  const handleDragEnd = () => {
+    setDraggingId(null);
+    setDropIndicator(null);
   };
 
   const getSecondaryStatus = (
@@ -136,11 +203,15 @@ export function MailboxList({
     snapshot: MailboxSnapshotDto | undefined
   ): { text: string; tone: "muted" | "checking" | "error" } => {
     if (!entry.config.enabled) {
-      return { text: "", tone: "muted" };
+      return { text: t.mailboxList.badgeOff, tone: "muted" };
     }
 
     if (!snapshot || snapshot.state === "pending") {
       return { text: t.mailboxList.statusPending, tone: "muted" };
+    }
+
+    if (snapshot.state === "reconnecting") {
+      return { text: t.mailboxList.reconnecting, tone: "muted" };
     }
 
     if (snapshot.state === "checking") {
@@ -148,7 +219,7 @@ export function MailboxList({
     }
 
     if (snapshot.hasError) {
-      return { text: t.mailboxList.statusError, tone: "error" };
+      return { text: snapshot.lastError ? "" : t.mailboxList.statusError, tone: "error" };
     }
 
     const mode = snapshot.usingIdle ? "IDLE" : t.mailboxList.statusPoll;
@@ -162,194 +233,349 @@ export function MailboxList({
   return (
     <aside
       aria-label={t.mailboxList.asideAriaLabel}
-      className="flex w-[256px] min-[940px]:w-[288px] shrink-0 flex-col min-h-0 border-r border-border bg-zinc-950/70 select-none"
+      className="flex w-[264px] min-[920px]:w-[292px] shrink-0 flex-col min-h-0 border-r border-border bg-zinc-950/70 select-none"
     >
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/80 px-3">
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-xs font-semibold text-zinc-200">
             {t.mailboxList.title}
           </span>
-          <span className="rounded-md bg-zinc-900 px-1.5 py-0.5 text-[11px] font-medium text-zinc-400 tabular-nums">
+          <span className="text-[11px] font-medium text-zinc-400 tabular-nums">
             {mailboxes.length}
           </span>
         </div>
 
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="text-zinc-400 hover:text-zinc-100"
-              aria-label={t.mailboxList.addMailboxAriaLabel}
-              onClick={onStartCreate}
-            >
-              <Plus className="size-3.5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="right" sideOffset={6}>
-            {t.mailboxList.addMailboxTooltip}
-          </TooltipContent>
-        </Tooltip>
+        <div className="flex shrink-0 items-center gap-1">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              {activeMailboxCount === 0 ? (
+                <span className="inline-flex">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="text-zinc-400 hover:text-zinc-100"
+                    aria-label={t.mailboxList.checkAllAriaLabel}
+                    disabled
+                  >
+                    <RefreshCw className="size-3.5" />
+                  </Button>
+                </span>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className="text-zinc-400 hover:text-zinc-100"
+                  aria-label={t.mailboxList.checkAllAriaLabel}
+                  onClick={onRefreshAll}
+                >
+                  <RefreshCw
+                    className={cn(
+                      "size-3.5",
+                      isAnyChecking && "animate-spin text-muted-foreground"
+                    )}
+                  />
+                </Button>
+              )}
+            </TooltipTrigger>
+            <TooltipContent side="bottom" sideOffset={6}>
+              {t.header.checkNowTooltip}
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              {isBusy || isCreating ? (
+                <span className="inline-flex">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="text-zinc-400 hover:text-zinc-100"
+                    aria-label={t.mailboxList.addMailboxAriaLabel}
+                    disabled
+                  >
+                    <Plus className="size-3.5" />
+                  </Button>
+                </span>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className="text-zinc-400 hover:text-zinc-100"
+                  aria-label={t.mailboxList.addMailboxAriaLabel}
+                  onClick={onStartCreate}
+                >
+                  <Plus className="size-3.5" />
+                </Button>
+              )}
+            </TooltipTrigger>
+            <TooltipContent side="bottom" align="end" sideOffset={6}>
+              {t.mailboxList.addMailboxTooltip}
+            </TooltipContent>
+          </Tooltip>
+        </div>
       </div>
 
       <ScrollArea className="flex-1 min-h-0">
         <div className="space-y-1 p-2">
           {isCreating && (
-            <div className="rounded-md border border-dashed border-zinc-600 bg-zinc-900/90 px-2.5 py-2">
+            <div className="rounded-md bg-zinc-900/90 px-2.5 py-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="size-2 shrink-0 rounded-full bg-zinc-200" />
+                  <ProviderLogo
+                    presetId={draftPresetId ?? PRESET_IDS.custom}
+                    className="size-4 shrink-0"
+                  />
                   <span className="truncate text-[13px] font-medium text-zinc-100">
                     {t.mailboxList.newMailbox}
                   </span>
                 </div>
-                <Badge
-                  variant="outline"
-                  className="h-5 border-zinc-700 bg-zinc-950 px-1.5 text-[10.5px] text-zinc-300"
-                >
+                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                   {t.mailboxList.draft}
-                </Badge>
+                </span>
               </div>
-              <p className="mt-0.5 truncate pl-4 text-[11px] text-zinc-400">
+              <p className="mt-0.5 truncate pl-6 text-[11px] text-zinc-400">
                 {t.mailboxList.fillDetailsHint}
               </p>
             </div>
           )}
 
-          {mailboxes.map((entry) => {
-            const snapshot = snapshotsById.get(entry.config.id);
-            const isSelected =
-              !isCreating && entry.config.id === selectedMailboxId;
-            const displayName =
-              entry.config.displayName.trim() ||
-              entry.config.username.trim() ||
-              t.mailboxList.untitled;
-            const status = getSecondaryStatus(entry, snapshot);
-            const hasError = Boolean(snapshot?.hasError);
-            const subLeft =
-              hasError && snapshot?.lastError
-                ? snapshot.lastError
-                : entry.config.username;
+          <ul
+            className="space-y-1"
+            onDragLeave={(e) => {
+              if (
+                !e.currentTarget.contains(e.relatedTarget as Node | null)
+              ) {
+                setDropIndicator(null);
+              }
+            }}
+          >
+            {mailboxes.map((entry, index) => {
+              const snapshot = snapshotsById.get(entry.config.id);
+              const isEditing =
+                !isCreating && entry.config.id === editingMailboxId;
+              const displayName =
+                entry.config.displayName.trim() ||
+                entry.config.username.trim() ||
+                t.mailboxList.untitled;
+              const webmailUrl = entry.config.webmailUrl.trim();
+              const status = getSecondaryStatus(entry, snapshot);
+              const hasError = Boolean(snapshot?.hasError);
+              const subLeft =
+                hasError && snapshot?.lastError
+                  ? snapshot.lastError
+                  : entry.config.username;
+              const isDragging = draggingId === entry.config.id;
+              const showDropBefore =
+                dropIndicator?.mailboxId === entry.config.id &&
+                dropIndicator.position === "before";
+              const showDropAfter =
+                dropIndicator?.mailboxId === entry.config.id &&
+                dropIndicator.position === "after";
 
-            return (
-              <button
-                key={entry.config.id}
-                type="button"
-                onClick={() => onSelectMailbox(entry.config.id)}
-                title={
-                  entry.config.webmailUrl
-                    ? t.mailboxList.doubleClickOpenHint
-                    : undefined
-                }
-                onDoubleClick={() =>
-                  entry.config.webmailUrl &&
-                  onOpenWebmail(entry.config.id, entry.config.webmailUrl)
-                }
-                aria-current={isSelected ? "true" : undefined}
-                className={cn(
-                  "group w-full rounded-md border px-2.5 py-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
-                  isSelected
-                    ? "border-zinc-700/90 bg-zinc-800/90"
-                    : "border-transparent bg-transparent hover:border-zinc-800/80 hover:bg-zinc-900/80"
-                )}
-              >
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className="size-2 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: getProviderDotColor(
-                          entry.config.presetId,
-                          entry.config.enabled
-                        ),
-                      }}
+              return (
+                <li
+                  key={entry.config.id}
+                  draggable={canReorder}
+                  onDragStart={(e) => handleDragStart(e, entry.config.id)}
+                  onDragOver={(e) => handleDragOver(e, entry.config.id)}
+                  onDrop={(e) => handleDrop(e, entry.config.id)}
+                  onDragEnd={handleDragEnd}
+                  tabIndex={webmailUrl ? 0 : undefined}
+                  onKeyDown={(e) => {
+                    if (webmailUrl && e.target === e.currentTarget && e.key === "Enter" && !e.repeat) {
+                      onOpenWebmail(entry.config.id, webmailUrl);
+                    }
+                  }}
+                  onClick={(e) => {
+                    // Portal events from the dropdown also bubble through this row.
+                    if (e.detail <= 1 && e.target instanceof Element &&
+                        e.target.closest("li, button") === e.currentTarget) {
+                      onConfigureMailbox(entry.config.id);
+                    }
+                  }}
+                  onDoubleClick={(e) => {
+                    if (webmailUrl && e.target instanceof Element &&
+                        e.target.closest("li, button") === e.currentTarget) {
+                      onOpenWebmail(entry.config.id, webmailUrl);
+                    }
+                  }}
+                  title={
+                    webmailUrl
+                      ? t.mailboxList.doubleClickOpenHint
+                      : canReorder
+                        ? t.mailboxList.dragHint
+                        : undefined
+                  }
+                  aria-current={isEditing ? "true" : undefined}
+                  className={cn(
+                    "group relative cursor-pointer rounded-md p-2 transition-colors",
+                    isEditing
+                      ? "bg-zinc-800/90"
+                      : "bg-transparent hover:bg-zinc-900/80",
+                    isDragging && "opacity-45"
+                  )}
+                >
+                  {showDropBefore && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-1 -top-[3px] z-10 h-0.5 rounded-full bg-foreground"
                     />
+                  )}
+                  {showDropAfter && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-1 -bottom-[3px] z-10 h-0.5 rounded-full bg-foreground"
+                    />
+                  )}
+
+                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <ProviderLogo
+                        presetId={entry.config.presetId}
+                        disabled={!entry.config.enabled}
+                        className="size-4 shrink-0"
+                      />
+                      <span
+                        className={cn(
+                          "truncate text-[13px] font-medium leading-tight",
+                          entry.config.enabled
+                            ? "text-zinc-100"
+                            : "text-zinc-400"
+                        )}
+                      >
+                        {displayName}
+                      </span>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      {hasError && (
+                        <AlertCircle
+                          className="size-3.5 text-red-400"
+                          aria-label={snapshot?.state === "authError"
+                            ? t.editor.statusAuthError
+                            : t.editor.statusNetworkError}
+                        />
+                      )}
+                      <UnreadCount snapshot={snapshot} />
+
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            className="text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:ring-0 focus-visible:inset-ring-1 focus-visible:inset-ring-ring data-[state=open]:bg-zinc-800 data-[state=open]:text-zinc-100"
+                            aria-label={t.mailboxList.actionsAriaLabel(
+                              displayName
+                            )}
+                          >
+                            <MoreVertical className="size-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" sideOffset={4}>
+                          <DropdownMenuItem
+                            disabled={isBusy || isEditing}
+                            onSelect={() =>
+                              onConfigureMailbox(entry.config.id)
+                            }
+                          >
+                            <SlidersHorizontal />
+                            {t.mailboxList.menuConfigure}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={!entry.config.enabled}
+                            onSelect={() => onRefreshMailbox(entry.config.id)}
+                          >
+                            <RefreshCw />
+                            {t.mailboxList.menuCheckNow}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            disabled={index === 0 || isMoving || isBusy}
+                            onSelect={() => {
+                              if (index > 0) {
+                                void handleMove(
+                                  entry.config.id,
+                                  mailboxes[index - 1].config.id
+                                );
+                              }
+                            }}
+                          >
+                            <ArrowUp />
+                            {t.mailboxList.menuMoveUp}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={
+                              index === mailboxes.length - 1 ||
+                              isMoving ||
+                              isBusy
+                            }
+                            onSelect={() => {
+                              if (index < mailboxes.length - 1) {
+                                void handleMove(
+                                  entry.config.id,
+                                  mailboxes[index + 1].config.id
+                                );
+                              }
+                            }}
+                          >
+                            <ArrowDown />
+                            {t.mailboxList.menuMoveDown}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            variant="destructive"
+                            disabled={isBusy}
+                            onSelect={() => onRequestDelete(entry)}
+                          >
+                            <Trash2 />
+                            {t.mailboxList.menuDelete}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pl-6 min-w-0 text-[11px] leading-tight">
                     <span
                       className={cn(
-                        "truncate text-[13px] font-medium leading-tight",
-                        entry.config.enabled
-                          ? "text-zinc-100"
-                          : "text-zinc-400"
+                        "truncate",
+                        hasError ? "text-red-400" : "text-zinc-400"
                       )}
                     >
-                      {displayName}
+                      {subLeft}
                     </span>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {!entry.config.notificationsEnabled && (
+                        <BellOff
+                          className="size-3 text-zinc-400"
+                          aria-label={t.mailboxList.notificationsMutedAria}
+                        />
+                      )}
+                      {status.text && (
+                        <span
+                          className={cn(
+                            "tabular-nums",
+                            status.tone === "checking" && "text-muted-foreground",
+                            status.tone === "error" && "text-red-400",
+                            status.tone === "muted" && "text-zinc-400"
+                          )}
+                        >
+                          {status.text}
+                        </span>
+                      )}
+                    </div>
                   </div>
-
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {!entry.config.notificationsEnabled && (
-                      <BellOff
-                        className="size-3.5 text-zinc-400"
-                        aria-label={t.mailboxList.notificationsMutedAria}
-                      />
-                    )}
-                    {renderCountBadge(entry, snapshot, isSelected)}
-                  </div>
-                </div>
-
-                <div className="mt-1 flex items-center justify-between gap-2 pl-4 min-w-0 text-[11px] leading-tight">
-                  <span
-                    className={cn(
-                      "truncate",
-                      hasError ? "text-red-400" : "text-zinc-400"
-                    )}
-                  >
-                    {subLeft}
-                  </span>
-                  <span
-                    className={cn(
-                      "shrink-0 tabular-nums",
-                      status.tone === "checking" && "text-sky-400",
-                      status.tone === "error" && "text-red-400",
-                      status.tone === "muted" && "text-zinc-400"
-                    )}
-                  >
-                    {status.text}
-                  </span>
-                </div>
-              </button>
-            );
-          })}
+                </li>
+              );
+            })}
+          </ul>
         </div>
       </ScrollArea>
-
-      <div className="flex h-12 shrink-0 items-center gap-2 border-t border-border bg-card/50 px-2.5">
-        <Button
-          type="button"
-          variant="outline"
-          size="default"
-          className="h-8 flex-1 gap-1.5 text-xs"
-          disabled={!selectedEntry?.config.webmailUrl.trim()}
-          onClick={() => {
-            if (selectedEntry) {
-              onOpenWebmail(
-                selectedEntry.config.id,
-                selectedEntry.config.webmailUrl
-              );
-            }
-          }}
-        >
-          <ExternalLink className="size-3.5" />
-          {t.mailboxList.openMail}
-        </Button>
-
-        <Button
-          type="button"
-          variant="destructive"
-          size="default"
-          className="h-8 gap-1.5 px-2.5 text-xs"
-          disabled={!selectedEntry}
-          onClick={() => {
-            if (selectedEntry) {
-              onRequestDelete(selectedEntry);
-            }
-          }}
-        >
-          <Trash2 className="size-3.5" />
-          {t.mailboxList.delete}
-        </Button>
-      </div>
     </aside>
   );
 }

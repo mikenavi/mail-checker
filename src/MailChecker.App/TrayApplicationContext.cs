@@ -3,7 +3,6 @@ using MailChecker.App.UI;
 using MailChecker.Core.Imap;
 using MailChecker.Core.Localization;
 using MailChecker.Core.Models;
-using MailChecker.Core.Presets;
 using MailChecker.Core.Security;
 using MailChecker.Core.Services;
 using MailChecker.Core.Storage;
@@ -49,7 +48,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _smallMenuSizeItem = new() { CheckOnClick = false };
     private readonly ToolStripMenuItem _mediumMenuSizeItem = new() { CheckOnClick = false };
     private readonly ToolStripMenuItem _largeMenuSizeItem = new() { CheckOnClick = false };
-    private readonly ToolStripMenuItem _lightThemeItem = new();
+    private readonly ToolStripMenuItem _themeMenuItem = new();
     private readonly ToolStripMenuItem _languageMenuItem = new();
     private readonly ToolStripMenuItem _englishMenuItem = new()
     {
@@ -93,7 +92,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _ = _uiMarshaller.Handle;
 
         _settings = settingsStore.Load();
-        Theme.Light = _settings.LightTheme;
+        Theme.Skin = _settings.Skin;
         AppStrings.CurrentLanguage = _settings.Language;
         TrySyncStartupFlagFromRegistry();
 
@@ -486,9 +485,6 @@ internal sealed class TrayApplicationContext : ApplicationContext
             {
                 foreach (var mailbox in state.Mailboxes)
                 {
-                    var preset = ProviderPresets.GetById(mailbox.PresetId, lang);
-                    var dotColor = Theme.ResolveProviderDotColor(preset.AccentColorHex, mailbox.Enabled);
-
                     var countLabel = FormatMenuCount(mailbox, lang);
                     var mutedMark = mailbox.NotificationsEnabled ? string.Empty : AppStrings.TrayMutedSuffix(lang);
                     var item = new ToolStripMenuItem
@@ -497,7 +493,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                         ShortcutKeyDisplayString = countLabel,
                         ShowShortcutKeys = true,
                         Tag = GetMenuCountTone(mailbox),
-                        Image = IconRenderer.CreateMenuDotBitmap(dotColor, mailbox.HasError, iconSize),
+                        Image = IconRenderer.CreateProviderBitmap(mailbox.PresetId, mailbox.Enabled, iconSize),
                         Font = (mailbox.UnreadCount ?? 0) > 0 ? metrics.BoldFont : metrics.Font,
                         Padding = new Padding(0, itemPadY, 0, itemPadY)
                     };
@@ -506,6 +502,12 @@ internal sealed class TrayApplicationContext : ApplicationContext
                     _mailboxMenu.Items.Add(item);
                 }
             }
+
+            // WinForms recalculates the drop-down padding when measuring the image column.
+            var first = _mailboxMenu.Items[0];
+            var last = _mailboxMenu.Items[_mailboxMenu.Items.Count - 1];
+            first.Margin = new Padding(0, menuPadY, 0, 0);
+            last.Margin = new Padding(0, last.Margin.Top, 0, menuPadY);
 
             _appliedMenuStyles[_mailboxMenu] = (menuSize, dpi);
         }
@@ -546,13 +548,20 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _languageMenuItem.DropDownItems.Add(_russianMenuItem);
         ConfigureSubMenu(_languageMenuItem);
         _trayMenu.Items.Add(_languageMenuItem);
-        _lightThemeItem.Click += (_, _) =>
+        foreach (var skin in Enum.GetValues<AppSkin>())
         {
-            var next = _settings.Clone();
-            next.LightTheme = !next.LightTheme;
-            if (TryCommitFromTray(next)) _mainForm?.ApplyTheme(fromTray: true);
-        };
-        _trayMenu.Items.Add(_lightThemeItem);
+            var item = new ToolStripMenuItem { Tag = skin };
+            item.Click += (_, _) =>
+            {
+                if (_settings.Skin == skin) return;
+                var next = _settings.Clone();
+                next.Skin = skin;
+                if (TryCommitFromTray(next)) _mainForm?.ApplyTheme(fromTray: true);
+            };
+            _themeMenuItem.DropDownItems.Add(item);
+        }
+        ConfigureSubMenu(_themeMenuItem);
+        _trayMenu.Items.Add(_themeMenuItem);
 
         _trayMenu.Items.Add(new ToolStripSeparator());
 
@@ -585,8 +594,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _smallMenuSizeItem.Text = AppStrings.TrayMenuSizeOption(TrayMenuSizes.Small, lang);
         _mediumMenuSizeItem.Text = AppStrings.TrayMenuSizeOption(TrayMenuSizes.Medium, lang);
         _largeMenuSizeItem.Text = AppStrings.TrayMenuSizeOption(TrayMenuSizes.Large, lang);
-        _lightThemeItem.Text = lang == "ru" ? "Светлая тема" : "Light theme";
-        _lightThemeItem.Checked = _settings.LightTheme;
+        _themeMenuItem.Text = AppStrings.TrayMenuTheme(lang);
+        foreach (ToolStripMenuItem item in _themeMenuItem.DropDownItems)
+        {
+            var skin = (AppSkin)item.Tag!;
+            item.Text = AppStrings.SkinName(skin, lang);
+            item.Checked = skin == _settings.Skin;
+        }
         _languageMenuItem.Text = AppStrings.TrayMenuLanguage(lang);
         _exitMenuItem.Text = AppStrings.TrayMenuExit(lang);
     }
@@ -672,10 +686,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _writer.Save(_settings, next, mailboxId, password);
         _settings = next.Clone();
         AppStrings.CurrentLanguage = _settings.Language;
-        if (Theme.Light != _settings.LightTheme)
+        if (Theme.Skin != _settings.Skin)
         {
-            Theme.Light = _settings.LightTheme;
-            _lightThemeItem.Checked = Theme.Light;
+            Theme.Skin = _settings.Skin;
+            UpdateServiceMenuTexts();
             foreach (var menu in _appliedMenuStyles.Keys)
             {
                 menu.BackColor = Theme.Surface;
@@ -870,6 +884,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         if (mailbox.HasError)
         {
             return mailbox.UnreadCount.HasValue ? $"{mailbox.UnreadCount} (!)" : AppStrings.TrayCountError(language);
+        }
+
+        if (mailbox.State == MailboxConnectionState.Reconnecting)
+        {
+            return mailbox.UnreadCount is > 0 ? $"{mailbox.UnreadCount} …" : "…";
         }
 
         if (mailbox.State == MailboxConnectionState.Pending)

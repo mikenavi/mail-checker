@@ -157,14 +157,14 @@ public sealed class WebViewBridge : IDisposable
         }
     }
 
-    public void SyncTheme(bool light)
+    public void SyncTheme(AppSkin skin)
     {
         if (_disposed)
         {
             return;
         }
 
-        _settings.LightTheme = light;
+        _settings.Skin = skin;
         if (_isUiReady)
         {
             SendSettingsChanged();
@@ -252,6 +252,10 @@ public sealed class WebViewBridge : IDisposable
                     await HandleTestConnectionAsync(requestId, envelope.Payload);
                     break;
 
+                case "moveMailbox":
+                    HandleMoveMailbox(requestId, envelope.Payload);
+                    break;
+
                 case "deleteMailbox":
                     HandleDeleteMailbox(requestId, envelope.Payload);
                     break;
@@ -298,7 +302,7 @@ public sealed class WebViewBridge : IDisposable
         catch (Exception ex)
         {
             _logger.Error($"IPC: failed to process command '{SanitizeCommandName(envelope.Type)}'.", ex);
-            SendError(requestId, envelope.Type is "saveMailbox" or "deleteMailbox" or "updateGlobalSettings"
+            SendError(requestId, envelope.Type is "saveMailbox" or "deleteMailbox" or "moveMailbox" or "updateGlobalSettings"
                 ? AppStrings.BridgeSaveSettingsFailed(_settings.Language)
                 : AppStrings.BridgeInternalError(_settings.Language));
         }
@@ -468,6 +472,40 @@ public sealed class WebViewBridge : IDisposable
         }
     }
 
+    private sealed record MoveMailboxPayload(string? MailboxId, string? TargetId);
+
+    private void HandleMoveMailbox(string? requestId, JsonElement? payloadElement)
+    {
+        if (!TryDeserializePayload(payloadElement, out MoveMailboxPayload? payload) ||
+            string.IsNullOrWhiteSpace(payload?.MailboxId) || string.IsNullOrWhiteSpace(payload.TargetId))
+        {
+            SendError(requestId, AppStrings.BridgeMailboxIdRequired(_settings.Language));
+            return;
+        }
+
+        var from = _settings.Mailboxes.FindIndex(m => m.Id == payload.MailboxId);
+        var to = _settings.Mailboxes.FindIndex(m => m.Id == payload.TargetId);
+        if (from < 0 || to < 0)
+        {
+            SendError(requestId, AppStrings.BridgeMailboxNotFound(_settings.Language));
+            return;
+        }
+
+        if (from != to)
+        {
+            var next = _settings.Clone();
+            var mailbox = next.Mailboxes[from];
+            next.Mailboxes.RemoveAt(from);
+            next.Mailboxes.Insert(to, mailbox);
+            _onSettingsCommitted(next, null, null);
+            _settings = next;
+            _latestState = _coordinator.CurrentState;
+            SendSettingsChanged();
+            SendEvent("stateChanged", MapState(_latestState));
+        }
+        SendOk(requestId);
+    }
+
     private void HandleDeleteMailbox(string? requestId, JsonElement? payloadElement)
     {
         if (!TryDeserializePayload(payloadElement, out MailboxIdPayload? payload) ||
@@ -566,7 +604,7 @@ public sealed class WebViewBridge : IDisposable
         }
 
         var next = _settings.Clone();
-        next.LightTheme = payload.LightTheme ?? next.LightTheme;
+        next.Skin = payload.Skin ?? next.Skin;
         next.Language = payload.Language is not null ? AppLanguages.Normalize(payload.Language) : next.Language;
         next.LaunchOnStartup = payload.LaunchOnStartup ?? next.LaunchOnStartup;
         next.PollIntervalSeconds = payload.PollIntervalSeconds ?? next.PollIntervalSeconds;
@@ -716,7 +754,7 @@ public sealed class WebViewBridge : IDisposable
 
     private static GlobalSettingsDto MapGlobalSettings(AppSettings settings) => new(
         settings.Language,
-        settings.LightTheme,
+        settings.Skin,
         settings.PollIntervalSeconds,
         settings.SoundEnabled,
         settings.SystemNotificationsEnabled,
@@ -847,7 +885,7 @@ public sealed class WebViewBridge : IDisposable
 
     private sealed class UpdateGlobalSettingsPayload
     {
-        public bool? LightTheme { get; set; }
+        public AppSkin? Skin { get; set; }
         public string? Language { get; set; }
         public int? PollIntervalSeconds { get; set; }
         public bool? SoundEnabled { get; set; }
@@ -867,7 +905,7 @@ public sealed class WebViewBridge : IDisposable
 
     private sealed record GlobalSettingsDto(
         string Language,
-        bool LightTheme,
+        AppSkin Skin,
         int PollIntervalSeconds,
         bool SoundEnabled,
         bool SystemNotificationsEnabled,

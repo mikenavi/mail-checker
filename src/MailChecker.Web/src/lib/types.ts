@@ -6,6 +6,7 @@ export type MailboxConnectionState =
   | "pending"
   | "disabled"
   | "checking"
+  | "reconnecting"
   | "idleListening"
   | "pollingReady"
   | "authError"
@@ -67,8 +68,10 @@ export interface AggregatedMailStateDto {
   mailboxes: MailboxSnapshotDto[];
 }
 
+export type AppSkin = "black" | "white" | "dark";
+
 export interface GlobalSettingsDto {
-  lightTheme: boolean;
+  skin: AppSkin;
   language: AppLanguage;
   pollIntervalSeconds: number;
   soundEnabled: boolean;
@@ -138,7 +141,7 @@ export interface DeleteMailboxResultDto {
 }
 
 export interface UpdateGlobalSettingsPayload {
-  lightTheme?: boolean;
+  skin?: AppSkin;
   language?: AppLanguage;
   pollIntervalSeconds?: number;
   soundEnabled?: boolean;

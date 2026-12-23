@@ -40,7 +40,7 @@ internal sealed class LinuxDesktopNotifier : IDisposable
         _busConnection = sessionBusConnection;
         _onNotificationActivated = onNotificationActivated ?? throw new ArgumentNullException(nameof(onNotificationActivated));
         _logger = logger ?? NullAppLogger.Instance;
-        _appIconRgba = LinuxIconRenderer.RenderAppIconRgba(48);
+        _appIconRgba = LinuxIconRenderer.RenderAppIconRgba();
 
         _actionInvokedCallback = OnActionInvoked;
         _notificationClosedCallback = OnNotificationClosed;

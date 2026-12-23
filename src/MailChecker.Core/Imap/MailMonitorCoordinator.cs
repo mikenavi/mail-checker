@@ -18,6 +18,7 @@ public sealed record ConnectionTestResult(
 /// </summary>
 public sealed class MailMonitorCoordinator : IAsyncDisposable
 {
+    private const int FailureThreshold = 3;
     private static readonly TimeSpan MaxIdleCycle = TimeSpan.FromMinutes(9);
 
     private readonly IImapClientFactory _clientFactory;
@@ -262,7 +263,9 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
             IImapMailboxClient? client = null;
             try
             {
-                PublishState(_engine.MarkChecking(config.Id));
+                // Keep the retry or error state visible until a successful unread check.
+                if (!reconnecting && consecutiveFailures == 0)
+                    PublishState(_engine.MarkChecking(config.Id));
 
                 if (!_credentialStore.TryGetPassword(config.Id, out var password) || string.IsNullOrEmpty(password))
                 {
@@ -303,6 +306,7 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
                     {
                         // Reopen a dropped IDLE session once. Repeated drops and failed logins use normal backoff.
                         reconnecting = true;
+                        PublishState(_engine.MarkReconnecting(config.Id));
                         nextQuietReconnect = _clock().AddMinutes(1);
                         _logger.Info($"Mailbox [{config.Id}] IDLE reconnect ({ex.GetBaseException().GetType().Name}).");
                         continue;
@@ -332,30 +336,34 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
             {
                 break;
             }
-            catch (ImapCheckException ex) when (!ct.IsCancellationRequested)
-            {
-                consecutiveFailures++;
-                _logger.Warn($"Mailbox [{config.Id}] check failed (attempt {consecutiveFailures}): {ex.Message}");
-                var errorState = ex.ErrorCode.HasValue
-                    ? _engine.RecordError(config.Id, ex.ErrorCode.Value, ex.ErrorArgument, ex.IsAuthError, _clock())
-                    : _engine.RecordError(config.Id, ex.Message, ex.IsAuthError, _clock());
-                PublishState(errorState);
-
-                var delay = _backoffPolicy.GetDelay(consecutiveFailures, ex.IsAuthError);
-                await WaitInterruptibleAsync(handle.RefreshChannel, iterationGen, delay, ct).ConfigureAwait(false);
-            }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 consecutiveFailures++;
-                _logger.Error($"Mailbox [{config.Id}] unexpected error (attempt {consecutiveFailures})", ex);
-                PublishState(_engine.RecordError(
-                    config.Id,
-                    ImapErrorCode.TemporaryCheckError,
-                    errorArgument: null,
-                    isAuthError: false,
-                    _clock()));
+                var failure = ex is SecretStoreException
+                    ? new ImapCheckException(ex.Message, isAuthError: true)
+                    : ex as ImapCheckException;
+                var auth = failure?.IsAuthError == true;
+                if (failure is null)
+                    _logger.Error($"Mailbox [{config.Id}] unexpected error (attempt {consecutiveFailures})", ex);
+                else
+                    _logger.Warn($"Mailbox [{config.Id}] check failed (attempt {consecutiveFailures}): {failure.Message}");
 
-                var delay = _backoffPolicy.GetDelay(consecutiveFailures, isAuthError: false);
+                if (!auth && consecutiveFailures < FailureThreshold)
+                {
+                    PublishState(_engine.MarkReconnecting(config.Id));
+                }
+                else if (failure is { ErrorCode: null })
+                {
+                    PublishState(_engine.RecordError(config.Id, failure.Message, auth, _clock()));
+                }
+                else
+                {
+                    PublishState(_engine.RecordError(config.Id,
+                        failure?.ErrorCode ?? ImapErrorCode.TemporaryCheckError,
+                        failure?.ErrorArgument, auth, _clock()));
+                }
+
+                var delay = _backoffPolicy.GetDelay(consecutiveFailures, auth);
                 await WaitInterruptibleAsync(handle.RefreshChannel, iterationGen, delay, ct).ConfigureAwait(false);
             }
             finally

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using MailChecker.Core.Icons;
 using MailChecker.Core.Localization;
 using MailChecker.Core.Models;
 using MailChecker.Core.Presets;
@@ -86,6 +87,25 @@ public sealed class LinuxTrayAndIconTests
         Assert.Equal(expectTopMailboxes, TrayMenuModelBuilder.ShouldEmbedMailboxesAtTopOfDbusMenu(desktop));
     }
 
+    [Theory]
+    [InlineData(14)]
+    [InlineData(16)]
+    [InlineData(18)]
+    [InlineData(36)]
+    public void MenuLogos_AreDistinctAndDimWhenDisabled(int size)
+    {
+        var logos = new HashSet<string>();
+        foreach (var preset in ProviderPresets.GetAll(null))
+        {
+            var logo = ProviderMenuIcon.ReadRgba(preset.Id, true, size);
+            var disabled = ProviderMenuIcon.ReadRgba(preset.Id, false, size);
+            Assert.Equal(size * size * 4, logo.Length);
+            Assert.True(logos.Add(Convert.ToHexString(logo)));
+            Assert.True(logo.Where((_, i) => i % 4 == 3).Sum(a => a) >
+                        disabled.Where((_, i) => i % 4 == 3).Sum(a => a));
+        }
+    }
+
     [Fact]
     public void TrayMenuModelBuilder_MiddleClickSelectsFirstEnabledUnreadMailboxWithWebmailUrl()
     {
@@ -110,7 +130,7 @@ public sealed class LinuxTrayAndIconTests
         var settings = new AppSettings
         {
             Language = AppLanguages.Russian,
-            LightTheme = true,
+            Skin = AppSkin.White,
             TrayMenuSize = TrayMenuSizes.Medium,
             SoundEnabled = true,
             SystemNotificationsEnabled = false,
@@ -127,7 +147,9 @@ public sealed class LinuxTrayAndIconTests
         Assert.Contains(gnomeRoot.Children, n => n.ActionKind == TrayMenuActionKind.ManageMailboxes);
         Assert.Contains(gnomeRoot.Children, n => n.ActionKind == TrayMenuActionKind.ToggleNotifications && n.IsChecked);
         Assert.Contains(gnomeRoot.Children, n => n.ActionKind == TrayMenuActionKind.ToggleAutoStart && n.IsChecked);
-        Assert.Contains(gnomeRoot.Children, n => n.ActionKind == TrayMenuActionKind.ToggleLightTheme && n.IsChecked);
+        var themes = gnomeRoot.Children.Single(n => n.Label == "Тема").Children!;
+        Assert.Equal(new[] { "Чёрная", "Белая", "Тёмная" }, themes.Select(n => n.Label));
+        Assert.Equal("White", Assert.Single(themes, n => n.IsChecked).ActionArg);
         Assert.Contains(gnomeRoot.Children, n => n.ActionKind == TrayMenuActionKind.Exit);
 
         // KDE/XFCE layout: Mailboxes submenu fallback + top-level service actions.
@@ -144,22 +166,91 @@ public sealed class LinuxTrayAndIconTests
     }
 
     [Fact]
-    public void LinuxIconRenderer_RendersUnreadBadgeErrorDotArgbAndValidPng()
+    public void LinuxIconRenderer_RendersTransparentBirdErrorAndUnreadDotsIndependently()
     {
         var idleRgba = LinuxIconRenderer.RenderTrayIconRgba(totalUnread: 0, hasErrors: false, isChecking: false, size: 32);
-        var unreadRgba = LinuxIconRenderer.RenderTrayIconRgba(totalUnread: 12, hasErrors: false, isChecking: false, size: 32);
-        var errorRgba = LinuxIconRenderer.RenderTrayIconRgba(totalUnread: 0, hasErrors: true, isChecking: false, size: 32);
+        var unread1Rgba = LinuxIconRenderer.RenderTrayIconRgba(totalUnread: 1, hasErrors: false, isChecking: false, size: 32);
+        var unread9Rgba = LinuxIconRenderer.RenderTrayIconRgba(totalUnread: 9, hasErrors: false, isChecking: false, size: 32);
+        var unread10Rgba = LinuxIconRenderer.RenderTrayIconRgba(totalUnread: 10, hasErrors: false, isChecking: false, size: 32);
+        var unread42Rgba = LinuxIconRenderer.RenderTrayIconRgba(totalUnread: 42, hasErrors: false, isChecking: false, size: 32);
+        var errorOnlyRgba = LinuxIconRenderer.RenderTrayIconRgba(totalUnread: 0, hasErrors: true, isChecking: false, size: 32);
+        var errorOrangeDotRgba = LinuxIconRenderer.RenderTrayIconRgba(totalUnread: 5, hasErrors: true, isChecking: false, size: 32);
+        var errorRedDotRgba = LinuxIconRenderer.RenderTrayIconRgba(totalUnread: 12, hasErrors: true, isChecking: false, size: 32);
+        var checkingUnreadRgba = LinuxIconRenderer.RenderTrayIconRgba(totalUnread: 3, hasErrors: false, isChecking: true, size: 32);
 
         Assert.Equal(32 * 32 * 4, idleRgba.Length);
-        Assert.Equal(32 * 32 * 4, unreadRgba.Length);
-        Assert.Equal(32 * 32 * 4, errorRgba.Length);
+        Assert.Equal(BirdIcon.RenderTrayRgba(0, hasErrors: false, isChecking: false, size: 32), idleRgba);
 
-        // Unread icon must contain prominent red badge pixels (#DC2626), idle must not.
-        Assert.False(ContainsColorNear(idleRgba, 220, 38, 38, tolerance: 25));
-        Assert.True(ContainsColorNear(unreadRgba, 220, 38, 38, tolerance: 25));
+        // No digits on the tray icon: counts within the same dot tier produce identical pixels.
+        Assert.Equal(unread1Rgba, unread9Rgba);
+        Assert.Equal(unread10Rgba, unread42Rgba);
 
-        // Error icon without unread count must contain amber warning dot pixels (#F59E0B).
-        Assert.True(ContainsColorNear(errorRgba, 245, 158, 11, tolerance: 25));
+        // Transparent canvas background and transparent gaps between origami folds.
+        Assert.Equal(0, GetPixel(idleRgba, 32, 0, 0).A);
+        Assert.Equal(0, GetPixel(idleRgba, 32, 18, 8).A);
+
+        // Idle: white bird, no dot in bottom-right corner, no orange or red pixels.
+        Assert.Equal((255, 255, 255, 255), GetPixel(idleRgba, 32, 10, 10));
+        Assert.False(HasOpaquePixelInRegion(idleRgba, 32, 21, 21, 31, 31));
+        Assert.False(ContainsColor(idleRgba, 251, 140, 0));
+        Assert.False(ContainsColor(idleRgba, 239, 68, 68));
+
+        // 1–9 unread without error: white bird + orange bottom-right dot, no red pixels.
+        Assert.Equal((255, 255, 255, 255), GetPixel(unread1Rgba, 32, 10, 10));
+        Assert.Equal((251, 140, 0, 255), GetPixel(unread1Rgba, 32, 26, 26));
+        Assert.False(ContainsColor(unread1Rgba, 239, 68, 68));
+
+        // 10+ unread without error: white bird + red bottom-right dot, no orange pixels.
+        Assert.Equal((255, 255, 255, 255), GetPixel(unread10Rgba, 32, 10, 10));
+        Assert.Equal((239, 68, 68, 255), GetPixel(unread10Rgba, 32, 26, 26));
+        Assert.False(ContainsColor(unread10Rgba, 251, 140, 0));
+
+        // Error without unread: red bird, no dot, no white or orange pixels.
+        Assert.Equal((239, 68, 68, 255), GetPixel(errorOnlyRgba, 32, 10, 10));
+        Assert.False(HasOpaquePixelInRegion(errorOnlyRgba, 32, 21, 21, 31, 31));
+        Assert.False(ContainsColor(errorOnlyRgba, 255, 255, 255));
+        Assert.False(ContainsColor(errorOnlyRgba, 251, 140, 0));
+
+        // Error is independent of the unread dot: red bird + orange dot (1–9) and red bird + red dot (10+).
+        Assert.Equal((239, 68, 68, 255), GetPixel(errorOrangeDotRgba, 32, 10, 10));
+        Assert.Equal((251, 140, 0, 255), GetPixel(errorOrangeDotRgba, 32, 26, 26));
+        Assert.Equal((239, 68, 68, 255), GetPixel(errorRedDotRgba, 32, 10, 10));
+        Assert.Equal((239, 68, 68, 255), GetPixel(errorRedDotRgba, 32, 26, 26));
+
+        // Checking state dims the white bird softly while keeping the dot full opacity.
+        var checkingBird = GetPixel(checkingUnreadRgba, 32, 10, 10);
+        Assert.Equal((255, 255, 255), (checkingBird.R, checkingBird.G, checkingBird.B));
+        Assert.InRange(checkingBird.A, 150, 220);
+        Assert.Equal((251, 140, 0, 255), GetPixel(checkingUnreadRgba, 32, 26, 26));
+    }
+
+    [Theory]
+    [InlineData(16)]
+    [InlineData(20)]
+    [InlineData(22)]
+    [InlineData(24)]
+    [InlineData(32)]
+    [InlineData(40)]
+    [InlineData(48)]
+    [InlineData(64)]
+    public void BirdIcon_RendersAllTraySizesWithTransparentBackground(int size)
+    {
+        var rgba = BirdIcon.RenderTrayRgba(totalUnread: 4, hasErrors: false, isChecking: false, size: size);
+
+        Assert.Equal(size * size * 4, rgba.Length);
+        Assert.Equal(0, GetPixel(rgba, size, 0, 0).A);
+        Assert.True(ContainsColor(rgba, 255, 255, 255));
+        Assert.True(ContainsColor(rgba, 251, 140, 0));
+    }
+
+    [Fact]
+    public void LinuxIconRenderer_ProvidesAppIconArgbConversionAndValidPng()
+    {
+        var appIconRgba = LinuxIconRenderer.RenderAppIconRgba();
+        Assert.Equal(BirdIcon.AppIconSize * BirdIcon.AppIconSize * 4, appIconRgba.Length);
+        Assert.Equal(BirdIcon.ReadAppIconRgba(), appIconRgba);
+        Assert.Equal(0, GetPixel(appIconRgba, BirdIcon.AppIconSize, 0, 0).A);
+        Assert.Equal((0, 0, 0, 255), GetPixel(appIconRgba, BirdIcon.AppIconSize, 10, 10));
 
         // ARGB network-byte-order conversion swaps [R, G, B, A] -> [A, R, G, B].
         var sampleRgba = new byte[] { 10, 20, 30, 255, 100, 150, 200, 128 };
@@ -167,8 +258,8 @@ public sealed class LinuxTrayAndIconTests
         Assert.Equal(new byte[] { 255, 10, 20, 30, 128, 100, 150, 200 }, argb);
 
         // PNG encoder writes valid signature, IHDR with exact dimensions, and IEND trailer.
-        var dotRgba = LinuxIconRenderer.RenderMenuDotRgba("#D93025", enabled: true, isError: false, size: 16);
-        var png = LinuxIconRenderer.EncodePng(dotRgba, 16, 16);
+        var logoRgba = ProviderMenuIcon.ReadRgba("gmail", enabled: true, size: 16);
+        var png = LinuxIconRenderer.EncodePng(logoRgba, 16, 16);
         Assert.True(png.Length > 45);
         Assert.Equal(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, png[..8]);
         Assert.Equal("IHDR", System.Text.Encoding.ASCII.GetString(png, 12, 4));
@@ -177,7 +268,29 @@ public sealed class LinuxTrayAndIconTests
         Assert.Equal("IEND", System.Text.Encoding.ASCII.GetString(png, png.Length - 8, 4));
     }
 
-    private static bool ContainsColorNear(byte[] rgba, byte targetR, byte targetG, byte targetB, int tolerance)
+    private static (int R, int G, int B, int A) GetPixel(byte[] rgba, int size, int x, int y)
+    {
+        var i = (y * size + x) * 4;
+        return (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]);
+    }
+
+    private static bool HasOpaquePixelInRegion(byte[] rgba, int size, int x0, int y0, int x1, int y1)
+    {
+        for (var y = y0; y <= y1; y++)
+        {
+            for (var x = x0; x <= x1; x++)
+            {
+                if (GetPixel(rgba, size, x, y).A > 0)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ContainsColor(byte[] rgba, byte targetR, byte targetG, byte targetB)
     {
         for (var i = 0; i < rgba.Length; i += 4)
         {
@@ -186,9 +299,7 @@ public sealed class LinuxTrayAndIconTests
                 continue;
             }
 
-            if (Math.Abs(rgba[i] - targetR) <= tolerance &&
-                Math.Abs(rgba[i + 1] - targetG) <= tolerance &&
-                Math.Abs(rgba[i + 2] - targetB) <= tolerance)
+            if (rgba[i] == targetR && rgba[i + 1] == targetG && rgba[i + 2] == targetB)
             {
                 return true;
             }

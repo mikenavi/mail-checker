@@ -1,3 +1,4 @@
+using MailChecker.Core.Presets;
 using System.Runtime.InteropServices;
 using MailChecker.Core.Localization;
 using MailChecker.Core.Models;
@@ -891,8 +892,8 @@ internal sealed class StatusNotifierTrayHost : IDisposable
 
         if (node.ActionKind == TrayMenuActionKind.OpenMailbox)
         {
-            var dotRgba = LinuxIconRenderer.RenderMenuDotRgba(node.AccentColorHex, node.IsMailboxEnabled, node.IsError, 16);
-            var png = LinuxIconRenderer.EncodePng(dotRgba, 16, 16);
+            var logoRgba = ProviderMenuIcon.ReadRgba(node.PresetId, node.IsMailboxEnabled, 16);
+            var png = LinuxIconRenderer.EncodePng(logoRgba, 16, 16);
             entries.Add(("icon-data", GLibNative.BuildByteArrayVariant(png)));
         }
 

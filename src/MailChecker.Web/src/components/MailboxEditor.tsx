@@ -1,7 +1,7 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
-  CheckCircle2,
+  Check,
   ExternalLink,
   Eye,
   EyeOff,
@@ -10,8 +10,8 @@ import {
   ShieldCheck,
   Wand2,
 } from "lucide-react";
+import { ProviderLogo } from "@/components/ProviderLogo";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -19,6 +19,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -34,8 +35,8 @@ import { useI18n } from "@/lib/i18n-context";
 import {
   buildLoginWebmailUrl,
   formatShortLocalTime,
+  getFallbackPresets,
   getPresetById,
-  getProviderDotColor,
   getSecurityModeOptions,
   getShortPasswordHint,
   PRESET_IDS,
@@ -85,6 +86,7 @@ interface MailboxEditorProps {
   onRefreshMailbox: (mailboxId: string) => void;
   onOpenWebmailUrl: (url: string) => void;
   onClearFeedback: () => void;
+  onDraftPresetChange?: (presetId: string) => void;
 }
 
 interface FormState {
@@ -187,6 +189,7 @@ export function MailboxEditor({
   onRefreshMailbox,
   onOpenWebmailUrl,
   onClearFeedback,
+  onDraftPresetChange,
 }: MailboxEditorProps) {
   const { language, platform, t } = useI18n();
   const initial = createInitialFormState(
@@ -209,7 +212,9 @@ export function MailboxEditor({
     if (isCreating) nameInputRef.current?.select();
   }, [isCreating]);
 
-  const activePreset = getPresetById(presets, form.presetId, language);
+  const providerPresets =
+    presets.length > 0 ? presets : getFallbackPresets(language);
+  const activePreset = getPresetById(providerPresets, form.presetId, language);
   const securityModeOptions = getSecurityModeOptions(language);
   const isYandex = activePreset.id === PRESET_IDS.yandex;
   const hasStoredPassword = Boolean(!isCreating && editingEntry?.hasStoredPassword);
@@ -233,8 +238,11 @@ export function MailboxEditor({
   };
 
   const handleSelectPreset = (presetId: string) => {
-    if (presetId === form.presetId) return;
-    const preset = getPresetById(presets, presetId, language);
+    if (presetId.toLowerCase() === form.presetId.toLowerCase()) return;
+    const preset = getPresetById(providerPresets, presetId, language);
+    if (isCreating) {
+      onDraftPresetChange?.(preset.id);
+    }
     setForm((prev) => {
       const shouldUpdateName =
         isCreating &&
@@ -392,69 +400,22 @@ export function MailboxEditor({
     }
   })();
 
-  const renderLiveStatusBadge = () => {
-    if (isCreating || !editingEntry) {
-      return null;
-    }
-
-    if (!editingEntry.config.enabled) {
-      return (
-        <Badge
-          variant="outline"
-          className="h-5 border-zinc-800 bg-zinc-900 px-2 text-[11px] text-zinc-400"
-        >
-          {t.editor.statusDisabled}
-        </Badge>
-      );
-    }
-
-    if (!snapshot || snapshot.state === "pending") {
-      return (
-        <Badge
-          variant="outline"
-          className="h-5 border-zinc-800 bg-zinc-900 px-2 text-[11px] text-zinc-400"
-        >
-          {t.editor.statusPending}
-        </Badge>
-      );
-    }
-
-    if (snapshot.state === "checking") {
-      return (
-        <Badge
-          variant="outline"
-          className="h-5 border-sky-900/80 bg-sky-950/50 px-2 text-[11px] text-sky-300"
-        >
-          <Loader2 className="size-3 animate-spin" />
-          {t.editor.statusChecking}
-        </Badge>
-      );
-    }
-
+  const renderLiveStatus = () => {
+    if (isCreating || !editingEntry) return null;
+    if (!editingEntry.config.enabled) return t.editor.statusDisabled;
+    if (!snapshot || snapshot.state === "pending") return t.editor.statusPending;
+    if (snapshot.state === "reconnecting") return t.mailboxList.reconnecting;
+    if (snapshot.state === "checking") return t.editor.statusChecking;
     if (snapshot.hasError) {
       return (
-        <Badge
-          variant="outline"
-          className="h-5 border-red-900/80 bg-red-950/60 px-2 text-[11px] text-red-300"
-        >
-          {snapshot.state === "authError"
-            ? t.editor.statusAuthError
-            : t.editor.statusNetworkError}
-        </Badge>
+        <span className="text-red-400">
+          {snapshot.state === "authError" ? t.editor.statusAuthError : t.editor.statusNetworkError}
+        </span>
       );
     }
-
     const mode = snapshot.usingIdle ? "IDLE" : t.editor.statusPoll;
     const time = formatShortLocalTime(snapshot.lastCheckedUtc, language);
-    return (
-      <Badge
-        variant="outline"
-        className="h-5 border-emerald-900/70 bg-emerald-950/40 px-2 text-[11px] text-emerald-300 tabular-nums"
-      >
-        <span className="size-1.5 rounded-full bg-emerald-400" />
-        {time ? `${mode} · ${time}` : mode}
-      </Badge>
-    );
+    return time ? `${mode} · ${time}` : mode;
   };
 
   const editorHeading = isCreating
@@ -470,7 +431,11 @@ export function MailboxEditor({
           <h2 className="truncate text-[13px] font-semibold text-zinc-100">
             {editorHeading}
           </h2>
-          {renderLiveStatusBadge()}
+          {!isCreating && (
+            <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+              {renderLiveStatus()}
+            </span>
+          )}
         </div>
 
         {!isCreating && editingEntry && editingEntry.config.enabled && (
@@ -487,7 +452,7 @@ export function MailboxEditor({
                 <RefreshCw
                   className={cn(
                     "size-3.5",
-                    snapshot?.state === "checking" && "animate-spin text-sky-400"
+                    snapshot?.state === "checking" && "animate-spin text-muted-foreground"
                   )}
                 />
               </Button>
@@ -514,19 +479,19 @@ export function MailboxEditor({
             snapshot.lastError && (
               <Alert
                 variant="destructive"
-                className="flex items-center justify-between gap-3 border-red-900/80 bg-red-950/45 py-2 pr-2.5 pl-3"
+                className="flex items-center justify-between gap-3 border-0 bg-transparent px-0 py-2"
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <AlertCircle className="size-4 shrink-0 text-red-400" />
-                  <AlertDescription className="select-text text-xs leading-snug text-red-200">
+                  <AlertDescription className="select-text text-xs leading-snug text-foreground">
                     {snapshot.lastError}
                   </AlertDescription>
                 </div>
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="sm"
-                  className="h-7 shrink-0 border-red-900/80 bg-zinc-950/60 px-2.5 text-xs text-red-100 hover:bg-red-950/70"
+                  className="h-7 shrink-0 px-2.5 text-xs text-foreground hover:bg-accent"
                   onClick={() => onRefreshMailbox(editingEntry.config.id)}
                 >
                   {t.editor.retry}
@@ -535,41 +500,51 @@ export function MailboxEditor({
             )}
 
           {/* Provider (preset) */}
-          <div className="space-y-1.5">
-            <Label className="text-xs font-medium text-zinc-400">
-              {t.editor.providerLabel}
-            </Label>
-            <div
-              role="group"
-              aria-label={t.editor.providerGroupAria}
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {presets.map((preset) => {
-                const isActive =
-                  preset.id.toLowerCase() === form.presetId.toLowerCase();
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    aria-pressed={isActive}
-                    onClick={() => handleSelectPreset(preset.id)}
-                    className={cn(
-                      "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
-                      isActive
-                        ? "border-zinc-500 bg-zinc-800 text-zinc-50"
-                        : "border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-900 hover:text-zinc-200"
-                    )}
-                  >
-                    <span
-                      className="size-2 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: getProviderDotColor(preset.id, true),
-                      }}
+          <div className="grid grid-cols-12 gap-3">
+            <div className="col-span-6 min-[820px]:col-span-5 space-y-1.5">
+              <Label
+                htmlFor="mb-provider"
+                className="text-xs font-medium text-zinc-300"
+              >
+                {t.editor.providerLabel}
+              </Label>
+              <Select
+                value={activePreset.id}
+                onValueChange={handleSelectPreset}
+              >
+                <SelectTrigger
+                  id="mb-provider"
+                  size="default"
+                  aria-label={t.editor.providerGroupAria}
+                  className="h-8 w-full bg-zinc-950/75 text-[13px] hover:bg-zinc-900/70 dark:hover:bg-zinc-900/80"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <ProviderLogo
+                      presetId={activePreset.id}
+                      className="size-4 shrink-0"
                     />
-                    {preset.name}
-                  </button>
-                );
-              })}
+                    <SelectValue>{activePreset.name}</SelectValue>
+                  </span>
+                </SelectTrigger>
+                <SelectContent position="popper" align="start" sideOffset={4}>
+                  <SelectGroup>
+                    {providerPresets.map((preset) => (
+                      <SelectItem
+                        key={preset.id}
+                        value={preset.id}
+                        textValue={preset.name}
+                        className="py-1.5 pl-2 text-[13px]"
+                      >
+                        <ProviderLogo
+                          presetId={preset.id}
+                          className="size-4 shrink-0"
+                        />
+                        <span className="truncate">{preset.name}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
             </div>
           </div>
 
@@ -624,27 +599,18 @@ export function MailboxEditor({
 
               {!isCreating &&
                 (credentialsChanged ? (
-                  <Badge
-                    variant="outline"
-                    className="h-5 border-amber-800/80 bg-amber-950/60 px-2 text-[10.5px] font-medium text-amber-300"
-                  >
+                  <span className="inline-flex items-center gap-1 text-[11px] text-amber-300">
                     {t.editor.passwordNewRequired}
-                  </Badge>
+                  </span>
                 ) : hasStoredPassword ? (
-                  <Badge
-                    variant="outline"
-                    className="h-5 border-emerald-900/80 bg-emerald-950/50 px-2 text-[10.5px] font-medium text-emerald-300"
-                  >
+                  <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                     <ShieldCheck className="size-3" />
                     {t.editor.passwordSaved}
-                  </Badge>
+                  </span>
                 ) : (
-                  <Badge
-                    variant="outline"
-                    className="h-5 border-red-900/80 bg-red-950/50 px-2 text-[10.5px] font-medium text-red-300"
-                  >
+                  <span className="inline-flex items-center gap-1 text-[11px] text-red-400">
                     {t.editor.passwordNotSet}
-                  </Badge>
+                  </span>
                 ))}
             </div>
 
@@ -665,7 +631,7 @@ export function MailboxEditor({
               />
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="default"
                 className="h-8 min-w-[92px] shrink-0 gap-1.5 px-2.5 text-xs"
                 onClick={() => setShowPassword((prev) => !prev)}
@@ -748,7 +714,7 @@ export function MailboxEditor({
                   <TooltipTrigger asChild>
                     <Button
                       type="button"
-                      variant="outline"
+                      variant="ghost"
                       size="default"
                       className="h-8 shrink-0 gap-1.5 px-2.5 text-xs"
                       onClick={handleApplyLoginUrl}
@@ -767,7 +733,7 @@ export function MailboxEditor({
 
               <Button
                 type="button"
-                variant="outline"
+                variant="ghost"
                 size="default"
                 className="h-8 shrink-0 gap-1.5 px-2.5 text-xs"
                 disabled={!form.webmailUrl.trim()}
@@ -878,8 +844,8 @@ export function MailboxEditor({
           </div>
 
           {/* Mailbox behavior toggles */}
-          <div className="divide-y divide-border/70 rounded-lg border border-border/80 bg-zinc-950/55">
-            <div className="flex items-center justify-between gap-3 px-3 py-2">
+          <div className="divide-y divide-border/70">
+            <div className="flex items-center justify-between gap-3 py-2">
               <Label
                 htmlFor="mb-use-idle"
                 className="cursor-pointer text-xs font-normal text-zinc-200"
@@ -894,7 +860,7 @@ export function MailboxEditor({
               />
             </div>
 
-            <div className="flex items-center justify-between gap-3 px-3 py-2">
+            <div className="flex items-center justify-between gap-3 py-2">
               <Label
                 htmlFor="mb-notifications"
                 className="cursor-pointer text-xs font-normal text-zinc-200"
@@ -911,7 +877,7 @@ export function MailboxEditor({
               />
             </div>
 
-            <div className="flex items-center justify-between gap-3 px-3 py-2">
+            <div className="flex items-center justify-between gap-3 py-2">
               <Label
                 htmlFor="mb-enabled"
                 className="cursor-pointer text-xs font-normal text-zinc-200"
@@ -937,16 +903,14 @@ export function MailboxEditor({
             "flex max-h-24 shrink-0 items-start gap-2 overflow-auto break-words border-t px-4 py-2 text-xs select-text",
             feedback.kind === "error"
               ? "text-red-300"
-              : feedback.kind === "success"
-                ? "text-emerald-300"
-                : "text-zinc-300"
+              : "text-zinc-300"
           )}
         >
           {feedback.kind === "error" && (
             <AlertCircle className="size-4 shrink-0" />
           )}
           {feedback.kind === "success" && (
-            <CheckCircle2 className="size-4 shrink-0" />
+            <Check className="size-4 shrink-0" />
           )}
           {resolvedFeedbackText}
         </div>
@@ -958,7 +922,7 @@ export function MailboxEditor({
         <div className="flex shrink-0 items-center gap-2">
           <Button
             type="button"
-            variant="outline"
+            variant="ghost"
             size="default"
             className="h-8 gap-1.5 px-3 text-xs"
             disabled={isBusy}

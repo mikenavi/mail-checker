@@ -2,6 +2,8 @@ using MailChecker.Core.Localization;
 
 namespace MailChecker.Core.Models;
 
+public enum AppSkin { Black, White, Dark }
+
 /// <summary>
 /// Глобальные настройки приложения, сохраняемые в JSON.
 /// Не содержит паролей или токенов.
@@ -14,7 +16,12 @@ public sealed class AppSettings
 
     public int SchemaVersion { get; set; } = 1;
 
-    public bool LightTheme { get; set; }
+    public AppSkin Skin { get; set; } = AppSkin.Black;
+
+    // Read older settings without writing the two former theme switches.
+    public bool LightTheme { set { if (value) Skin = AppSkin.White; } }
+    public bool UseT3Palette { set { if (value && Skin != AppSkin.White) Skin = AppSkin.Dark; } }
+
     public string Language { get; set; } = AppLanguages.Default;
 
     public string TrayMenuSize { get; set; } = TrayMenuSizes.Default;
@@ -34,6 +41,7 @@ public sealed class AppSettings
     public void Normalize()
     {
         SchemaVersion = 1;
+        if (!Enum.IsDefined(Skin)) Skin = AppSkin.Black;
         Language = AppLanguages.Normalize(Language);
         TrayMenuSize = TrayMenuSizes.Normalize(TrayMenuSize);
         PollIntervalSeconds = Math.Clamp(
@@ -67,7 +75,7 @@ public sealed class AppSettings
         {
             SchemaVersion = SchemaVersion,
             Language = Language,
-            LightTheme = LightTheme,
+            Skin = Skin,
             TrayMenuSize = TrayMenuSize,
             PollIntervalSeconds = PollIntervalSeconds,
             SoundEnabled = SoundEnabled,

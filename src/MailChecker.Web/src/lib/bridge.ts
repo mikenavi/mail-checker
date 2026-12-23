@@ -154,7 +154,7 @@ class MailCheckerBridge {
 
   // In-memory state used ONLY outside desktop hosts (standalone browser preview)
   private previewSettings: GlobalSettingsDto = {
-    lightTheme: false,
+    skin: "black",
     language: DEFAULT_LANGUAGE,
     pollIntervalSeconds: 60,
     soundEnabled: true,
@@ -205,6 +205,21 @@ class MailCheckerBridge {
       };
     }
     return this.request<TestConnectionResultDto>("testConnection", payload);
+  }
+
+  public async moveMailbox(mailboxId: string, targetId: string): Promise<RequestResult<void>> {
+    if (!isRunningInDesktopHost()) {
+      const rows = [...this.previewMailboxes];
+      const from = rows.findIndex(m => m.config.id === mailboxId);
+      const to = rows.findIndex(m => m.config.id === targetId);
+      if (from >= 0 && to >= 0) {
+        rows.splice(to, 0, ...rows.splice(from, 1));
+        this.previewMailboxes = rows;
+        this.emitPreviewUpdates();
+      }
+      return { ok: true };
+    }
+    return this.request<void>("moveMailbox", { mailboxId, targetId });
   }
 
   public async deleteMailbox(

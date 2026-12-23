@@ -18,6 +18,7 @@ import {
   MailboxEditor,
 } from "@/components/MailboxEditor";
 import { MailboxList } from "@/components/MailboxList";
+import { MailboxOverview } from "@/components/MailboxOverview";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   bridge,
@@ -54,7 +55,7 @@ type GlobalErrorState =
   | null;
 
 const DEFAULT_SETTINGS: GlobalSettingsDto = {
-  lightTheme: false,
+  skin: "black",
   language: DEFAULT_LANGUAGE,
   pollIntervalSeconds: 60,
   soundEnabled: true,
@@ -82,13 +83,14 @@ export default function App() {
   const [mailState, setMailState] =
     useState<AggregatedMailStateDto>(EMPTY_STATE);
 
-  const [selectedMailboxId, setSelectedMailboxId] = useState<string | null>(
+  const [editingMailboxId, setEditingMailboxId] = useState<string | null>(
     null
   );
   const [isCreating, setIsCreating] = useState(false);
   const [createPresetId, setCreatePresetId] = useState<string>(
     PRESET_IDS.gmail
   );
+  const [draftPresetId, setDraftPresetId] = useState<string>(PRESET_IDS.gmail);
   const [createSessionSeq, setCreateSessionSeq] = useState(0);
   const [saveRevision, setSaveRevision] = useState(0);
 
@@ -105,8 +107,9 @@ export default function App() {
   const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", !settings.lightTheme);
-  }, [settings.lightTheme]);
+    document.documentElement.classList.toggle("dark", settings.skin !== "white");
+    document.documentElement.dataset.skin = settings.skin;
+  }, [settings.skin]);
 
   const language = normalizeLanguage(settings.language);
   const t = getTranslations(language, host.platform);
@@ -126,8 +129,8 @@ export default function App() {
   );
 
   const testSeqRef = useRef(0);
-  const selectedIdRef = useRef<string | null>(null);
-  selectedIdRef.current = selectedMailboxId;
+  const editingIdRef = useRef<string | null>(null);
+  editingIdRef.current = editingMailboxId;
 
   const isCreatingRef = useRef(false);
   isCreatingRef.current = isCreating;
@@ -136,10 +139,13 @@ export default function App() {
     (presetId: string) => {
       if (isCreatingRef.current) return;
       navigate(() => {
+        const nextPresetId = presetId || PRESET_IDS.gmail;
         testSeqRef.current++;
         setIsTesting(false);
         setIsCreating(true);
-        setCreatePresetId(presetId || PRESET_IDS.gmail);
+        setEditingMailboxId(null);
+        setCreatePresetId(nextPresetId);
+        setDraftPresetId(nextPresetId);
         setCreateSessionSeq((prev) => prev + 1);
         setFeedback(EMPTY_FEEDBACK);
       });
@@ -167,25 +173,23 @@ export default function App() {
         setBootstrapped(true);
 
         if (payload.pendingAction?.type === "addMailbox") {
+          const nextPresetId = payload.pendingAction.presetId || PRESET_IDS.gmail;
           setIsCreating(true);
-          setCreatePresetId(payload.pendingAction.presetId || PRESET_IDS.gmail);
+          setEditingMailboxId(null);
+          setCreatePresetId(nextPresetId);
+          setDraftPresetId(nextPresetId);
           setCreateSessionSeq((prev) => prev + 1);
-          setSelectedMailboxId(payload.mailboxes[0]?.config.id ?? null);
           setFeedback(EMPTY_FEEDBACK);
           return;
         }
 
-        const existingSelected = selectedIdRef.current;
+        const existingEditing = editingIdRef.current;
         const stillExists =
-          existingSelected !== null &&
-          payload.mailboxes.some((m) => m.config.id === existingSelected);
+          existingEditing !== null &&
+          payload.mailboxes.some((m) => m.config.id === existingEditing);
 
         if (!isCreatingRef.current) {
-          setSelectedMailboxId(
-            stillExists
-              ? existingSelected
-              : payload.mailboxes[0]?.config.id ?? null
-          );
+          setEditingMailboxId(stillExists ? existingEditing : null);
         }
       },
 
@@ -202,12 +206,14 @@ export default function App() {
         setMailboxes(payload.mailboxes);
 
         if (!isCreatingRef.current) {
-          const currentId = selectedIdRef.current;
+          const currentId = editingIdRef.current;
           const stillExists =
             currentId !== null &&
             payload.mailboxes.some((m) => m.config.id === currentId);
-          if (!stillExists) {
-            setSelectedMailboxId(payload.mailboxes[0]?.config.id ?? null);
+          if (currentId !== null && !stillExists) {
+            setEditingMailboxId(null);
+            setDirty(false);
+            setFeedback(EMPTY_FEEDBACK);
           }
         }
       },
@@ -230,18 +236,20 @@ export default function App() {
     void bridge.refreshAll();
   }, []);
 
-  const handleCancelCreate = useCallback(() => {
+  const handleExitEditor = useCallback(() => {
     testSeqRef.current++;
     setIsTesting(false);
     setIsCreating(false);
+    setEditingMailboxId(null);
+    setDirty(false);
     setFeedback(EMPTY_FEEDBACK);
-    setSelectedMailboxId((prev) => {
-      if (prev && mailboxes.some((m) => m.config.id === prev)) {
-        return prev;
-      }
-      return mailboxes[0]?.config.id ?? null;
-    });
-  }, [mailboxes]);
+  }, []);
+
+  const requestExitEditor = useCallback(() => {
+    navigate(handleExitEditor);
+  }, [navigate, handleExitEditor]);
+
+  const isEditorOpen = isCreating || editingMailboxId !== null;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -263,13 +271,13 @@ export default function App() {
       }
 
       if (event.key === "Escape" && !event.defaultPrevented) {
-        if (deleteTarget !== null) {
+        if (deleteTarget !== null || pending !== null) {
           return;
         }
 
         const hasOpenOverlay = Boolean(
           document.querySelector(
-            '[data-slot="select-content"][data-state="open"], [data-slot="alert-dialog-content"]'
+            '[data-slot="select-content"][data-state="open"], [data-slot="dropdown-menu-content"][data-state="open"], [data-slot="alert-dialog-content"]'
           )
         );
         if (hasOpenOverlay) {
@@ -277,8 +285,8 @@ export default function App() {
         }
 
         event.preventDefault();
-        if (isCreating) {
-          navigate(handleCancelCreate);
+        if (isEditorOpen) {
+          navigate(handleExitEditor);
         } else if (host.trayAvailable) {
           bridge.hideWindow();
         }
@@ -289,13 +297,13 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     deleteTarget,
+    pending,
     navigate,
-    handleCancelCreate,
+    handleExitEditor,
     handleRefreshAll,
     host.canExitFromWindow,
     host.trayAvailable,
-    isCreating,
-    mailboxes.length,
+    isEditorOpen,
   ]);
 
   const snapshotsById = useMemo(() => {
@@ -307,23 +315,31 @@ export default function App() {
   }, [mailState.mailboxes]);
 
   const editingEntry = useMemo(() => {
-    if (isCreating || !selectedMailboxId) {
+    if (isCreating || !editingMailboxId) {
       return null;
     }
-    return mailboxes.find((m) => m.config.id === selectedMailboxId) ?? null;
-  }, [isCreating, mailboxes, selectedMailboxId]);
+    return mailboxes.find((m) => m.config.id === editingMailboxId) ?? null;
+  }, [isCreating, mailboxes, editingMailboxId]);
 
   const activeSnapshot = editingEntry
     ? snapshotsById.get(editingEntry.config.id) ?? null
     : null;
 
-  const handleSelectMailbox = useCallback((mailboxId: string) => {
-    testSeqRef.current++;
-    setIsTesting(false);
-    setIsCreating(false);
-    setSelectedMailboxId(mailboxId);
-    setFeedback(EMPTY_FEEDBACK);
-  }, []);
+  const handleConfigureMailbox = useCallback(
+    (mailboxId: string) => {
+      if (!isCreatingRef.current && editingIdRef.current === mailboxId) {
+        return;
+      }
+      navigate(() => {
+        testSeqRef.current++;
+        setIsTesting(false);
+        setIsCreating(false);
+        setEditingMailboxId(mailboxId);
+        setFeedback(EMPTY_FEEDBACK);
+      });
+    },
+    [navigate]
+  );
 
   const handleSaveMailbox = useCallback(
     async (payload: SaveMailboxRequestPayload) => {
@@ -343,8 +359,9 @@ export default function App() {
       }
 
       setIsCreating(false);
-      setSelectedMailboxId(result.data.mailboxId);
+      setEditingMailboxId(result.data.mailboxId);
       setSaveRevision((prev) => prev + 1);
+      setDirty(false);
       setFeedback({
         kind: "success",
         code: isRunningInDesktopHost() ? "saved" : "savedPreview",
@@ -417,9 +434,23 @@ export default function App() {
       return;
     }
 
-    setDirty(false);
-    setFeedback(EMPTY_FEEDBACK);
+    if (!isCreatingRef.current && editingIdRef.current === mailboxId) {
+      setEditingMailboxId(null);
+      setDirty(false);
+      setFeedback(EMPTY_FEEDBACK);
+    }
   }, []);
+
+  const handleMoveMailbox = useCallback(
+    async (mailboxId: string, targetId: string) => {
+      setGlobalError(null);
+      const result = await bridge.moveMailbox(mailboxId, targetId);
+      if (!result.ok && result.error) {
+        setGlobalError({ text: result.error });
+      }
+    },
+    []
+  );
 
   const handleOpenWebmail = useCallback(
     async (payload: { url?: string; mailboxId?: string }) => {
@@ -461,6 +492,7 @@ export default function App() {
     : "";
 
   const showEmptyState = mailboxes.length === 0 && !isCreating;
+  const showEditor = isCreating || editingEntry !== null;
   const editorResetKey = isCreating
     ? `create:${createPresetId}:${createSessionSeq}`
     : `edit:${editingEntry?.config.id ?? "none"}:${saveRevision}`;
@@ -471,8 +503,8 @@ export default function App() {
         <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
           <AppHeader
             state={mailState}
-            onRefreshAll={handleRefreshAll}
-            onAddMailbox={() => startCreateMailbox(PRESET_IDS.gmail)}
+            showBackToOverview={showEditor && mailboxes.length > 0}
+            onBackToOverview={requestExitEditor}
             showQuitButton={!host.trayAvailable && host.canExitFromWindow}
             onQuit={() => bridge.quitApplication()}
           />
@@ -502,55 +534,73 @@ export default function App() {
                 <MailboxList
                   mailboxes={mailboxes}
                   snapshotsById={snapshotsById}
-                  selectedMailboxId={selectedMailboxId}
+                  editingMailboxId={isCreating ? null : editingEntry?.config.id ?? null}
                   isCreating={isCreating}
-                  onSelectMailbox={(id) => {
-                    if (isCreating || id !== selectedMailboxId)
-                      navigate(() => handleSelectMailbox(id));
-                  }}
+                  draftPresetId={draftPresetId}
+                  activeMailboxCount={mailState.activeMailboxCount}
+                  isAnyChecking={mailState.isAnyChecking}
+                  isBusy={isSaving || isDeleting}
+                  onConfigureMailbox={handleConfigureMailbox}
                   onStartCreate={() => startCreateMailbox(PRESET_IDS.gmail)}
+                  onRefreshAll={handleRefreshAll}
+                  onRefreshMailbox={handleRefreshMailbox}
+                  onMove={handleMoveMailbox}
                   onOpenWebmail={(mailboxId, url) =>
                     void handleOpenWebmail({ mailboxId, url })
                   }
                   onRequestDelete={(entry) => {
-                    if (!isSaving) setDeleteTarget(entry);
+                    if (!isSaving && !isDeleting) setDeleteTarget(entry);
                   }}
                 />
               )}
 
-              <MailboxEditor
-                key={editorResetKey}
-                onDirty={setDirty}
-                presets={presets}
-                existingMailboxes={mailboxes}
-                editingEntry={editingEntry}
-                isCreating={isCreating}
-                initialPresetId={createPresetId}
-                snapshot={activeSnapshot}
-                feedback={feedback}
-                isSaving={isSaving}
-                isTesting={isTesting}
-                onSave={(payload) => void handleSaveMailbox(payload)}
-                onTestConnection={(payload) =>
-                  void handleTestConnection(payload)
-                }
-                onCancelCreate={() => navigate(handleCancelCreate)}
-                onRefreshMailbox={handleRefreshMailbox}
-                onOpenWebmailUrl={(url) => void handleOpenWebmail({ url })}
-                onClearFeedback={() => setFeedback(EMPTY_FEEDBACK)}
-              />
+              {showEditor ? (
+                <MailboxEditor
+                  key={editorResetKey}
+                  onDirty={setDirty}
+                  presets={presets}
+                  existingMailboxes={mailboxes}
+                  editingEntry={editingEntry}
+                  isCreating={isCreating}
+                  initialPresetId={createPresetId}
+                  snapshot={activeSnapshot}
+                  feedback={feedback}
+                  isSaving={isSaving}
+                  isTesting={isTesting}
+                  onSave={(payload) => void handleSaveMailbox(payload)}
+                  onTestConnection={(payload) =>
+                    void handleTestConnection(payload)
+                  }
+                  onCancelCreate={requestExitEditor}
+                  onRefreshMailbox={handleRefreshMailbox}
+                  onOpenWebmailUrl={(url) => void handleOpenWebmail({ url })}
+                  onClearFeedback={() => setFeedback(EMPTY_FEEDBACK)}
+                  onDraftPresetChange={setDraftPresetId}
+                />
+              ) : (
+                <MailboxOverview
+                  mailboxes={mailboxes}
+                  snapshotsById={snapshotsById}
+                  state={mailState}
+                  onOpenWebmail={(mailboxId, url) =>
+                    void handleOpenWebmail({ mailboxId, url })
+                  }
+                  onRefreshMailbox={handleRefreshMailbox}
+                  onConfigureMailbox={handleConfigureMailbox}
+                />
+              )}
             </main>
           )}
 
           {resolvedGlobalError && (
             <div
               role="alert"
-              className="flex items-center justify-between gap-4 bg-red-950 px-4 py-2 text-xs text-red-100"
+              className="flex items-center justify-between gap-4 border-t border-red-900/70 bg-red-950/90 px-4 py-2 text-xs text-red-200"
             >
               <span>{resolvedGlobalError}</span>
               <button
                 type="button"
-                className="shrink-0 underline underline-offset-2 hover:text-white"
+                className="shrink-0 underline underline-offset-2 hover:text-red-300"
                 onClick={() => setGlobalError(null)}
               >
                 {t.feedback.closeError}
@@ -576,8 +626,10 @@ export default function App() {
                 <AlertDialogAction
                   variant="destructive"
                   onClick={() => {
+                    const nextAction = pending;
+                    setPending(null);
                     setDirty(false);
-                    pending?.();
+                    nextAction?.();
                   }}
                 >
                   {t.discardDialog.discard}
