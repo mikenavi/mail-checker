@@ -1,0 +1,359 @@
+using MailChecker.Core.Imap;
+using MailChecker.Core.Localization;
+using MailChecker.Core.Models;
+using MailChecker.Core.Presets;
+using MailChecker.Core.Services;
+using MailChecker.Tests.Fakes;
+using Xunit;
+
+namespace MailChecker.Tests;
+
+public sealed class MailMonitorCoordinatorTests
+{
+    private static MailboxConfig CreateMailbox(
+        string id,
+        string displayName,
+        string presetId,
+        bool useIdle = true,
+        bool notificationsEnabled = true) => new()
+        {
+            Id = id,
+            DisplayName = displayName,
+            PresetId = presetId,
+            ImapHost = ProviderPresets.GetById(presetId).ImapHost is { Length: > 0 } host ? host : "imap.custom.test",
+            ImapPort = 993,
+            SecurityMode = ImapSecurityMode.SslOnConnect,
+            Username = $"{id}@example.test",
+            FolderName = "INBOX",
+            WebmailUrl = $"https://webmail.example.test/{id}",
+            NotificationsEnabled = notificationsEnabled,
+            UseIdle = useIdle,
+            Enabled = true
+        };
+
+    private static async Task<AggregatedMailState> WaitUntilStateAsync(
+        MailMonitorCoordinator coordinator,
+        Func<AggregatedMailState, bool> predicate,
+        int timeoutMs = 4000)
+    {
+        if (predicate(coordinator.CurrentState))
+        {
+            return coordinator.CurrentState;
+        }
+
+        var tcs = new TaskCompletionSource<AggregatedMailState>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void Handler(object? sender, AggregatedMailState state)
+        {
+            if (predicate(state))
+            {
+                tcs.TrySetResult(state);
+            }
+        }
+
+        coordinator.StateChanged += Handler;
+        try
+        {
+            if (predicate(coordinator.CurrentState))
+            {
+                return coordinator.CurrentState;
+            }
+
+            return await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs));
+        }
+        finally
+        {
+            coordinator.StateChanged -= Handler;
+        }
+    }
+
+    [Fact]
+    public async Task MultipleAccounts_IsolatesErrors_AndAggregatesHealthyUnreadCounts()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+        var logger = new CapturingTestLogger();
+
+        var gmail1 = CreateMailbox("gmail-1", "Gmail 1", ProviderPresets.GmailId);
+        var gmail2 = CreateMailbox("gmail-2", "Gmail 2", ProviderPresets.GmailId);
+        var yandex1 = CreateMailbox("yandex-1", "Яндекс 1", ProviderPresets.YandexId);
+        var mailru = CreateMailbox("mailru-1", "Mail.ru", ProviderPresets.MailRuId);
+
+        creds.SavePassword(gmail1.Id, gmail1.Username, "secret-g1");
+        creds.SavePassword(gmail2.Id, gmail2.Username, "wrong-app-pass");
+        creds.SavePassword(yandex1.Id, yandex1.Username, "secret-y1");
+        creds.SavePassword(mailru.Id, mailru.Username, "secret-m1");
+
+        factory.Register(gmail1.Id, new SyntheticMailboxBehavior(initialUnread: 3) { ExpectedPassword = "secret-g1" });
+        factory.Register(gmail2.Id, new SyntheticMailboxBehavior(initialUnread: 10) { ExpectedPassword = "valid-pass-only" });
+        factory.Register(yandex1.Id, new SyntheticMailboxBehavior(initialUnread: 5) { ExpectedPassword = "secret-y1" });
+        factory.Register(mailru.Id, new SyntheticMailboxBehavior(initialUnread: 0)
+        {
+            PermanentConnectError = new ImapCheckException("Сервер временно недоступен.", isAuthError: false)
+        });
+
+        await using var coordinator = new MailMonitorCoordinator(
+            factory,
+            creds,
+            backoffPolicy: new ReconnectBackoffPolicy(
+                TimeSpan.FromMilliseconds(50),
+                TimeSpan.FromMilliseconds(100),
+                TimeSpan.FromSeconds(10)),
+            logger: logger,
+            idleEventDebounce: TimeSpan.Zero);
+
+        coordinator.ApplySettings(new AppSettings
+        {
+            Mailboxes = [gmail1, gmail2, yandex1, mailru]
+        });
+
+        var state = await WaitUntilStateAsync(coordinator, s =>
+            s.Mailboxes.Count == 4 &&
+            s.Mailboxes.All(m => m.State is MailboxConnectionState.IdleListening or MailboxConnectionState.AuthError or MailboxConnectionState.Error));
+
+        Assert.Equal(8, state.TotalUnread); // 3 (gmail1) + 5 (yandex1)
+        Assert.Equal(2, state.ErrorCount);  // gmail2 (auth) + mailru (network)
+
+        var snapG2 = state.Mailboxes.Single(m => m.MailboxId == gmail2.Id);
+        var snapM1 = state.Mailboxes.Single(m => m.MailboxId == mailru.Id);
+        Assert.Equal(MailboxConnectionState.AuthError, snapG2.State);
+        Assert.Equal(MailboxConnectionState.Error, snapM1.State);
+
+        // Убеждаемся, что пароли не попали в лог
+        Assert.All(logger.Entries, line =>
+        {
+            Assert.DoesNotContain("secret-g1", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("wrong-app-pass", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("secret-y1", line, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task IdlePush_ImmediatelyUpdatesCountAndRaisesMailIncreasedNotification()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+
+        var gmail = CreateMailbox("gmail-idle", "Gmail IDLE", ProviderPresets.GmailId, useIdle: true);
+        creds.SavePassword(gmail.Id, gmail.Username, "app-pwd-1");
+
+        var behavior = factory.Register(gmail.Id, new SyntheticMailboxBehavior(initialUnread: 2) { SupportsIdle = true });
+
+        await using var coordinator = new MailMonitorCoordinator(
+            factory,
+            creds,
+            idleEventDebounce: TimeSpan.Zero);
+
+        var increasedTcs = new TaskCompletionSource<MailIncreaseNotification>(TaskCreationOptions.RunContinuationsAsynchronously);
+        coordinator.MailIncreased += (_, n) => increasedTcs.TrySetResult(n);
+
+        coordinator.ApplySettings(new AppSettings
+        {
+            PollIntervalSeconds = 300,
+            Mailboxes = [gmail]
+        });
+
+        await WaitUntilStateAsync(coordinator, s =>
+            s.TotalUnread == 2 &&
+            s.Mailboxes.Single().State == MailboxConnectionState.IdleListening);
+        await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 1);
+
+        // Симулируем приход 3 новых писем по IMAP IDLE
+        behavior.TriggerServerPush(nextUnreadCount: 5);
+
+        var notification = await increasedTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(gmail.Id, notification.MailboxId);
+        Assert.Equal(2, notification.PreviousCount);
+        Assert.Equal(5, notification.CurrentCount);
+        Assert.Equal(3, notification.Delta);
+        Assert.True(notification.ShouldShowSystemNotification);
+        Assert.True(notification.ShouldPlaySound);
+        Assert.Equal(5, coordinator.CurrentState.TotalUnread);
+    }
+
+    [Fact]
+    public async Task IdleConnectionDrop_ReconnectsAutomaticallyAndPreservesBaseline()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+
+        var yandex = CreateMailbox("ya-reconnect", "Яндекс IDLE", ProviderPresets.YandexId, useIdle: true);
+        creds.SavePassword(yandex.Id, yandex.Username, "ya-pwd");
+
+        var behavior = factory.Register(yandex.Id, new SyntheticMailboxBehavior(initialUnread: 4) { SupportsIdle = true });
+
+        await using var coordinator = new MailMonitorCoordinator(
+            factory,
+            creds,
+            backoffPolicy: new ReconnectBackoffPolicy(
+                initialDelay: TimeSpan.FromMilliseconds(25),
+                maxDelay: TimeSpan.FromMilliseconds(50),
+                authErrorDelay: TimeSpan.FromSeconds(5)),
+            idleEventDebounce: TimeSpan.Zero);
+
+        var notifications = new List<MailIncreaseNotification>();
+        coordinator.MailIncreased += (_, n) => notifications.Add(n);
+
+        coordinator.ApplySettings(new AppSettings { Mailboxes = [yandex] });
+
+        await WaitUntilStateAsync(coordinator, s =>
+            s.TotalUnread == 4 &&
+            s.Mailboxes.Single().State == MailboxConnectionState.IdleListening);
+        await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 1);
+
+        var errorSeen = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        coordinator.StateChanged += (_, state) =>
+        {
+            if (state.ErrorCount > 0) errorSeen.TrySetResult(true);
+        };
+        behavior.TriggerIdleDrop();
+
+        // Ждём повторного подключения (ConnectAttempts >= 2) и возврата в IdleListening
+        var recovered = await WaitUntilStateAsync(coordinator, s =>
+            behavior.ConnectAttempts >= 2 &&
+            s.ErrorCount == 0 &&
+            s.Mailboxes.Single().State == MailboxConnectionState.IdleListening);
+
+        Assert.Equal(4, recovered.TotalUnread);
+        Assert.False(errorSeen.Task.IsCompleted);
+        await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 2);
+        behavior.TriggerIdleDrop();
+        await errorSeen.Task.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.Empty(notifications); // Ложного уведомления при восстановлении нет
+    }
+
+    [Fact]
+    public async Task PollingFallback_AndManualRefresh_ChecksImmediatelyWithoutIdle()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+
+        var custom = CreateMailbox("custom-poll", "Корп. IMAP", ProviderPresets.CustomId, useIdle: false);
+        creds.SavePassword(custom.Id, custom.Username, "corp-pwd");
+
+        var behavior = factory.Register(custom.Id, new SyntheticMailboxBehavior(initialUnread: 1) { SupportsIdle = false });
+
+        await using var coordinator = new MailMonitorCoordinator(factory, creds, idleEventDebounce: TimeSpan.Zero);
+
+        coordinator.ApplySettings(new AppSettings
+        {
+            PollIntervalSeconds = 600,
+            Mailboxes = [custom]
+        });
+
+        await WaitUntilStateAsync(coordinator, s =>
+            s.TotalUnread == 1 &&
+            s.Mailboxes.Single().State == MailboxConnectionState.PollingReady);
+
+        Assert.Equal(0, behavior.IdleCalls);
+        Assert.True(behavior.DisconnectCalls >= 1);
+
+        // Меняем счётчик на сервере и запускаем ручное обновление — не ждём 600 секунд!
+        behavior.SetCurrentUnread(6);
+        coordinator.TriggerManualRefreshAll();
+
+        var refreshed = await WaitUntilStateAsync(coordinator, s => s.TotalUnread == 6);
+        Assert.Equal(6, refreshed.TotalUnread);
+    }
+
+    [Fact]
+    public async Task DeleteMailbox_RemovesFromAggregatedState_AndTestConnectionValidatesCredentials()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+
+        var m1 = CreateMailbox("m1", "Gmail 1", ProviderPresets.GmailId);
+        var m2 = CreateMailbox("m2", "Яндекс 2", ProviderPresets.YandexId);
+
+        creds.SavePassword(m1.Id, m1.Username, "ok-1");
+        creds.SavePassword(m2.Id, m2.Username, "ok-2");
+
+        factory.Register(m1.Id, new SyntheticMailboxBehavior(initialUnread: 2) { ExpectedPassword = "ok-1" });
+        factory.Register(m2.Id, new SyntheticMailboxBehavior(initialUnread: 5) { ExpectedPassword = "ok-2" });
+
+        await using var coordinator = new MailMonitorCoordinator(factory, creds, idleEventDebounce: TimeSpan.Zero);
+
+        // Проверка TestConnectionAsync (успех и ошибка пароля)
+        var okResult = await coordinator.TestConnectionAsync(m1, "ok-1", CancellationToken.None);
+        Assert.True(okResult.Success);
+        Assert.Equal(2, okResult.UnreadCount);
+
+        var badResult = await coordinator.TestConnectionAsync(m1, "bad-pass", CancellationToken.None);
+        Assert.False(badResult.Success);
+
+        // Запуск двух ящиков -> затем удаление m2
+        coordinator.ApplySettings(new AppSettings { Mailboxes = [m1, m2] });
+        await WaitUntilStateAsync(coordinator, s => s.TotalUnread == 7);
+
+        coordinator.ApplySettings(new AppSettings { Mailboxes = [m1] });
+        var afterDelete = await WaitUntilStateAsync(coordinator, s => s.Mailboxes.Count == 1);
+        Assert.Equal(2, afterDelete.TotalUnread);
+        Assert.Single(afterDelete.Mailboxes);
+    }
+
+    [Fact]
+    public async Task LanguageChange_UpdatesActiveImapErrorsAndTestConnectionMessages_WithoutReconnecting()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+
+        var m1 = CreateMailbox("m-i18n", "Личный ящик", ProviderPresets.GmailId);
+        var m2 = CreateMailbox("m-ok", "Work Inbox", ProviderPresets.GmailId);
+
+        creds.SavePassword(m1.Id, m1.Username, "pwd-1");
+        creds.SavePassword(m2.Id, m2.Username, "pwd-2");
+
+        var errBehavior = factory.Register(m1.Id, new SyntheticMailboxBehavior
+        {
+            PermanentConnectError = new ImapCheckException(ImapErrorCode.AuthFailed, isAuthError: true)
+        });
+        factory.Register(m2.Id, new SyntheticMailboxBehavior(initialUnread: 3) { ExpectedPassword = "pwd-2", SupportsIdle = true });
+
+        await using var coordinator = new MailMonitorCoordinator(
+            factory,
+            creds,
+            backoffPolicy: new ReconnectBackoffPolicy(
+                TimeSpan.FromSeconds(30),
+                TimeSpan.FromSeconds(60),
+                TimeSpan.FromMinutes(5)),
+            idleEventDebounce: TimeSpan.Zero);
+
+        coordinator.ApplySettings(new AppSettings
+        {
+            Language = AppLanguages.English,
+            Mailboxes = [m1]
+        });
+
+        var enState = await WaitUntilStateAsync(coordinator, s =>
+            s.Mailboxes.Count == 1 && s.Mailboxes[0].State == MailboxConnectionState.AuthError);
+        var attemptsBeforeSwitch = errBehavior.ConnectAttempts;
+
+        Assert.NotNull(enState.Mailboxes[0].LastError);
+        Assert.Contains("Sign-in failed", enState.Mailboxes[0].LastError!, StringComparison.Ordinal);
+        Assert.Equal("Личный ящик", enState.Mailboxes[0].DisplayName);
+
+        // Switching language updates active error immediately without reconnecting IMAP
+        coordinator.ApplySettings(new AppSettings
+        {
+            Language = AppLanguages.Russian,
+            Mailboxes = [m1]
+        });
+
+        var ruState = coordinator.CurrentState;
+        Assert.Equal(attemptsBeforeSwitch, errBehavior.ConnectAttempts);
+        Assert.NotNull(ruState.Mailboxes[0].LastError);
+        Assert.Contains("Ошибка входа", ruState.Mailboxes[0].LastError!, StringComparison.Ordinal);
+        Assert.Equal("Личный ящик", ruState.Mailboxes[0].DisplayName);
+
+        // TestConnectionAsync formats success and error messages in the requested language
+        var enTest = await coordinator.TestConnectionAsync(m2, "pwd-2", CancellationToken.None, AppLanguages.English);
+        Assert.True(enTest.Success);
+        Assert.Contains("Connection successful", enTest.Message);
+        Assert.Contains("IDLE supported", enTest.Message);
+
+        var ruTest = await coordinator.TestConnectionAsync(m2, "pwd-2", CancellationToken.None, AppLanguages.Russian);
+        Assert.True(ruTest.Success);
+        Assert.Contains("Подключение успешно", ruTest.Message);
+        Assert.Contains("IDLE поддерживается", ruTest.Message);
+    }
+}

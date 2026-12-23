@@ -1,0 +1,882 @@
+using System.Runtime.InteropServices;
+using MailChecker.App.UI;
+using MailChecker.Core.Imap;
+using MailChecker.Core.Localization;
+using MailChecker.Core.Models;
+using MailChecker.Core.Presets;
+using MailChecker.Core.Security;
+using MailChecker.Core.Services;
+using MailChecker.Core.Storage;
+
+namespace MailChecker.App;
+
+/// <summary>
+/// Главный контекст Windows-приложения в системном трее:
+/// управляет NotifyIcon, динамической иконкой, меню со счётчиками по ящикам,
+/// системными уведомлениями, звуком, автозапуском и окном настроек.
+/// </summary>
+internal sealed class TrayApplicationContext : ApplicationContext
+{
+    private readonly SettingsWriter _writer;
+    private readonly ICredentialStore _credentialStore;
+    private readonly IAutoStartService _autoStartService;
+    private readonly IWebLauncher _webLauncher;
+    private readonly ISoundNotifier _soundNotifier;
+    private readonly MailMonitorCoordinator _coordinator;
+    private readonly IAppLogger _logger;
+
+    private readonly Control _uiMarshaller;
+    private readonly NotifyIcon _notifyIcon;
+    private readonly ContextMenuStrip _trayMenu;
+    private readonly EventWaitHandle? _activationEvent;
+    private readonly EventWaitHandle? _exitEvent;
+    private readonly CancellationTokenSource _activationWatchCts = new();
+    private Task? _signalWatcherTask;
+
+    private AppSettings _settings;
+    private AggregatedMailState _currentState;
+    private MainForm? _mainForm;
+    private Icon? _currentTrayIcon;
+    private string? _lastNotificationWebUrl;
+    private DateTimeOffset _lastSoundPlayedUtc = DateTimeOffset.MinValue;
+    private readonly ContextMenuStrip _mailboxMenu;
+    private readonly Dictionary<ToolStripDropDownMenu, (string Size, int Dpi)> _appliedMenuStyles = new();
+    private readonly ToolStripMenuItem _refreshMenuItem = new();
+    private readonly ToolStripMenuItem _manageMenuItem = new();
+    private readonly ToolStripMenuItem _notificationsMenuItem = new() { CheckOnClick = false };
+    private readonly ToolStripMenuItem _autoStartMenuItem = new() { CheckOnClick = false };
+    private readonly ToolStripMenuItem _menuSizeMenuItem = new();
+    private readonly ToolStripMenuItem _smallMenuSizeItem = new() { CheckOnClick = false };
+    private readonly ToolStripMenuItem _mediumMenuSizeItem = new() { CheckOnClick = false };
+    private readonly ToolStripMenuItem _largeMenuSizeItem = new() { CheckOnClick = false };
+    private readonly ToolStripMenuItem _lightThemeItem = new();
+    private readonly ToolStripMenuItem _languageMenuItem = new();
+    private readonly ToolStripMenuItem _englishMenuItem = new()
+    {
+        Text = AppStrings.LanguageNativeName(AppLanguages.English),
+        CheckOnClick = false
+    };
+    private readonly ToolStripMenuItem _russianMenuItem = new()
+    {
+        Text = AppStrings.LanguageNativeName(AppLanguages.Russian),
+        CheckOnClick = false
+    };
+    private readonly ToolStripMenuItem _exitMenuItem = new();
+    private long _mailboxFocusLostAt = -1000;
+    private bool _exiting;
+    private bool _disposed;
+
+    public TrayApplicationContext(
+        ISettingsStore settingsStore,
+        ICredentialStore credentialStore,
+        IAutoStartService autoStartService,
+        IWebLauncher webLauncher,
+        ISoundNotifier soundNotifier,
+        MailMonitorCoordinator coordinator,
+        IAppLogger logger,
+        bool startMinimized,
+        EventWaitHandle? activationEvent,
+        EventWaitHandle? exitEvent = null)
+    {
+        _writer = new SettingsWriter(settingsStore, credentialStore, autoStartService);
+        _credentialStore = credentialStore;
+        _autoStartService = autoStartService;
+        _webLauncher = webLauncher;
+        _soundNotifier = soundNotifier;
+        _coordinator = coordinator;
+        _logger = logger;
+        _activationEvent = activationEvent;
+        _exitEvent = exitEvent;
+
+        // Гарантированный маршалинг фоновых событий MailMonitorCoordinator в UI-поток.
+        _uiMarshaller = new Control();
+        _ = _uiMarshaller.Handle;
+
+        _settings = settingsStore.Load();
+        Theme.Light = _settings.LightTheme;
+        AppStrings.CurrentLanguage = _settings.Language;
+        TrySyncStartupFlagFromRegistry();
+
+        _currentState = _coordinator.CurrentState;
+        _trayMenu = CreateTrayMenu(showItemToolTips: true);
+        _mailboxMenu = CreateTrayMenu(showItemToolTips: false);
+        _mailboxMenu.Closed += (_, e) =>
+        {
+            // Explorer may take focus on mouse-down before NotifyIcon reports mouse-up.
+            if (e.CloseReason == ToolStripDropDownCloseReason.AppFocusChange)
+                _mailboxFocusLostAt = Environment.TickCount64;
+        };
+        BuildServiceMenu();
+        ApplyMenuSize(_settings.TrayMenuSize);
+
+        _currentTrayIcon = CreateScaledTrayIcon(0, false, false);
+
+        _notifyIcon = new NotifyIcon
+        {
+            Icon = _currentTrayIcon,
+            Text = AppStrings.TrayStarting(_settings.Language),
+            ContextMenuStrip = _trayMenu,
+            Visible = true
+        };
+        _notifyIcon.MouseClick += OnTrayIconMouseClick;
+        _notifyIcon.BalloonTipClicked += OnBalloonTipClicked;
+
+        _coordinator.StateChanged += OnCoordinatorStateChanged;
+        _coordinator.MailIncreased += OnCoordinatorMailIncreased;
+
+        _coordinator.ApplySettings(_settings);
+        _currentState = _coordinator.CurrentState;
+        UpdateTrayVisuals(_currentState);
+
+        // При первом запуске (0 ящиков) сразу показываем окно настройки, если не передан --minimized.
+        if (!startMinimized && _settings.Mailboxes.Count == 0)
+        {
+            ShowMainWindow();
+        }
+
+        StartInstanceSignalWatcher();
+    }
+
+    private void TrySyncStartupFlagFromRegistry()
+    {
+        try
+        {
+            var syncResult = AutoStartSynchronizer.SyncOnStartup(_autoStartService, isPrimaryInstance: true);
+            _settings.LaunchOnStartup = syncResult.IsEnabled;
+            if (syncResult.Updated)
+            {
+                _logger.Info("Обновлён путь автозапуска Windows для актуального EXE.");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn($"Не удалось синхронизировать статус автозапуска Windows: {ex.Message}");
+            try
+            {
+                _settings.LaunchOnStartup = _autoStartService.IsEnabled();
+            }
+            catch
+            {
+                // Сохраняем текущее значение флага.
+            }
+        }
+    }
+
+    private void StartInstanceSignalWatcher()
+    {
+        var handles = new List<WaitHandle>(3);
+        var activationIndex = -1;
+        var exitIndex = -1;
+
+        if (_activationEvent is not null)
+        {
+            activationIndex = handles.Count;
+            handles.Add(_activationEvent);
+        }
+
+        if (_exitEvent is not null)
+        {
+            exitIndex = handles.Count;
+            handles.Add(_exitEvent);
+        }
+
+        if (handles.Count == 0)
+        {
+            return;
+        }
+
+        var token = _activationWatchCts.Token;
+        handles.Add(token.WaitHandle);
+        var waitHandles = handles.ToArray();
+
+        _signalWatcherTask = Task.Run(() =>
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var signaled = WaitHandle.WaitAny(waitHandles);
+                if (token.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                if (signaled == activationIndex)
+                {
+                    PostToUi(ShowMainWindow);
+                }
+                else if (signaled == exitIndex)
+                {
+                    _logger.Info("Получен внешний сигнал завершения (--exit).");
+                    PostToUi(ExitApplication);
+                    break;
+                }
+                else
+                {
+                    break;
+                }
+            }
+        }, CancellationToken.None);
+    }
+
+    private void OnTrayIconMouseClick(object? sender, MouseEventArgs e)
+    {
+        if (e.Button is not (MouseButtons.Left or MouseButtons.Middle)) return;
+
+        if (e.Button == MouseButtons.Left && !_trayMenu.Visible &&
+            Environment.TickCount64 - _mailboxFocusLostAt < 180) return;
+
+        if (_trayMenu.Visible) _trayMenu.Close();
+        if (_mailboxMenu.Visible)
+        {
+            _mailboxMenu.Close();
+            if (e.Button == MouseButtons.Left) return;
+        }
+
+        if (e.Button == MouseButtons.Middle)
+        {
+            var first = _coordinator.CurrentState.Mailboxes.FirstOrDefault(m =>
+                m.Enabled && m.UnreadCount > 0 && !string.IsNullOrWhiteSpace(m.WebmailUrl));
+            if (first is not null)
+            {
+                OpenMailbox(first);
+                return;
+            }
+        }
+
+        var position = Cursor.Position;
+        PopulateMailboxMenu(_coordinator.CurrentState);
+        // Match NotifyIcon's native context menu so outside clicks and Escape dismiss the list.
+        SetForegroundWindow(_uiMarshaller.Handle);
+        position.Offset(0, -Theme.Scale(6, ResolveMenuDpi(_mailboxMenu)));
+        var area = Screen.FromPoint(position).WorkingArea;
+        position.Y = Math.Min(position.Y, area.Bottom - 4);
+        _mailboxMenu.Show(position, ToolStripDropDownDirection.AboveLeft);
+        _mailboxFocusLostAt = -1000;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr handle);
+
+    private void OpenMailbox(MailboxSnapshot mailbox)
+    {
+        if (!_webLauncher.TryOpen(mailbox.WebmailUrl, out var error))
+            _notifyIcon.ShowBalloonTip(4000, mailbox.DisplayName, error ?? AppStrings.TrayOpenMailboxUrlMissing(_settings.Language), ToolTipIcon.Warning);
+    }
+
+    private void OnBalloonTipClicked(object? sender, EventArgs e)
+    {
+        if (!string.IsNullOrWhiteSpace(_lastNotificationWebUrl))
+        {
+            _webLauncher.TryOpen(_lastNotificationWebUrl, out _);
+        }
+        else
+        {
+            ShowMainWindow();
+        }
+    }
+
+    private void OnCoordinatorStateChanged(object? sender, AggregatedMailState state)
+    {
+        PostToUi(() =>
+        {
+            if (_exiting)
+            {
+                return;
+            }
+
+            _currentState = state;
+            UpdateTrayVisuals(state);
+            _mainForm?.UpdateLiveState(state);
+        });
+    }
+
+    private void OnCoordinatorMailIncreased(object? sender, MailIncreaseNotification notification)
+    {
+        PostToUi(() =>
+        {
+            if (_exiting)
+            {
+                return;
+            }
+
+            if (notification.ShouldPlaySound)
+            {
+                var now = DateTimeOffset.UtcNow;
+                if (now - _lastSoundPlayedUtc >= TimeSpan.FromSeconds(2))
+                {
+                    _lastSoundPlayedUtc = now;
+                    _soundNotifier.PlayNewMailSound(_settings.CustomSoundPath);
+                }
+            }
+
+            if (notification.ShouldShowSystemNotification)
+            {
+                _lastNotificationWebUrl = notification.WebmailUrl;
+                var (title, body) = UnreadNotificationEngine.FormatNotificationText(notification, _settings.Language);
+                _notifyIcon.BalloonTipTitle = title;
+                _notifyIcon.BalloonTipText = body;
+                _notifyIcon.BalloonTipIcon = ToolTipIcon.Info;
+                _notifyIcon.ShowBalloonTip(5000);
+            }
+        });
+    }
+
+    private void UpdateTrayVisuals(AggregatedMailState state)
+    {
+        var newIcon = CreateScaledTrayIcon(state.TotalUnread, state.ErrorCount > 0, state.IsAnyChecking);
+        var oldIcon = _currentTrayIcon;
+        _currentTrayIcon = newIcon;
+        _notifyIcon.Icon = newIcon;
+        oldIcon?.Dispose();
+
+        _notifyIcon.Text = UnreadNotificationEngine.FormatTrayTooltip(state, _settings.Language);
+    }
+
+    private ContextMenuStrip CreateTrayMenu(bool showItemToolTips)
+    {
+        var menu = new ContextMenuStrip
+        {
+            Renderer = new CleanMenuRenderer(),
+            BackColor = Theme.Surface,
+            ForeColor = Theme.TextPrimary,
+            ShowImageMargin = true,
+            ShowCheckMargin = false,
+            ShowItemToolTips = showItemToolTips
+        };
+        ApplyMenuContainerMetrics(menu, _settings.TrayMenuSize);
+        return menu;
+    }
+
+    private void ConfigureSubMenu(ToolStripMenuItem parentItem)
+    {
+        if (parentItem.DropDown is not ToolStripDropDownMenu dropDown)
+        {
+            return;
+        }
+
+        dropDown.Renderer = _trayMenu.Renderer;
+        dropDown.BackColor = Theme.Surface;
+        dropDown.ForeColor = Theme.TextPrimary;
+        dropDown.ShowImageMargin = true;
+        dropDown.ShowCheckMargin = false;
+        dropDown.Opening += (_, _) => ApplyMenuMetrics(dropDown, _settings.TrayMenuSize, fallbackDpi: ResolveMenuDpi(_trayMenu));
+    }
+
+    private int ResolveMenuDpi(ToolStripDropDownMenu menu, int? fallbackDpi = null)
+    {
+        if (menu.IsHandleCreated && menu.DeviceDpi > 0)
+        {
+            return menu.DeviceDpi;
+        }
+
+        if (fallbackDpi is > 0)
+        {
+            return fallbackDpi.Value;
+        }
+
+        return _uiMarshaller.DeviceDpi > 0 ? _uiMarshaller.DeviceDpi : 96;
+    }
+
+    private void ApplyMenuContainerMetrics(ToolStripDropDownMenu menu, string menuSize)
+    {
+        var metrics = Theme.GetTrayMenuMetrics(menuSize);
+        var dpi = ResolveMenuDpi(menu);
+        var menuPadY = Theme.Scale(metrics.Spec.MenuVerticalPadding96, dpi);
+        var iconSize = Theme.Scale(metrics.Spec.IconSize96, dpi);
+
+        menu.Font = metrics.Font;
+        menu.Padding = new Padding(0, menuPadY, 0, menuPadY);
+        menu.ImageScalingSize = new Size(iconSize, iconSize);
+    }
+
+    private void ApplyMenuSize(string menuSize)
+    {
+        var normalized = TrayMenuSizes.Normalize(menuSize);
+        ApplyMenuMetrics(_trayMenu, normalized, force: true);
+        ApplyMenuMetrics(_mailboxMenu, normalized, force: true);
+    }
+
+    private void ApplyMenuMetrics(ToolStripDropDownMenu menu, string menuSize, bool force = false, int? fallbackDpi = null)
+    {
+        var normalized = TrayMenuSizes.Normalize(menuSize);
+        var dpi = ResolveMenuDpi(menu, fallbackDpi);
+        var state = (normalized, dpi);
+
+        if (!force &&
+            _appliedMenuStyles.TryGetValue(menu, out var applied) &&
+            applied == state)
+        {
+            return;
+        }
+
+        var metrics = Theme.GetTrayMenuMetrics(normalized);
+        var itemPadY = Theme.Scale(metrics.Spec.ItemVerticalPadding96, dpi);
+        var menuPadY = Theme.Scale(metrics.Spec.MenuVerticalPadding96, dpi);
+        var sepMarginY = Theme.Scale(metrics.Spec.SeparatorVerticalMargin96, dpi);
+        var iconSize = Theme.Scale(metrics.Spec.IconSize96, dpi);
+
+        menu.SuspendLayout();
+        try
+        {
+            menu.Font = metrics.Font;
+            menu.Padding = new Padding(0, menuPadY, 0, menuPadY);
+            menu.ImageScalingSize = new Size(iconSize, iconSize);
+
+            foreach (ToolStripItem item in menu.Items)
+            {
+                if (item is ToolStripMenuItem menuItem)
+                {
+                    menuItem.Padding = new Padding(0, itemPadY, 0, itemPadY);
+                    if (menuItem.HasDropDownItems && menuItem.DropDown is ToolStripDropDownMenu subMenu)
+                    {
+                        ApplyMenuMetrics(subMenu, normalized, force, fallbackDpi: dpi);
+                    }
+                }
+                else if (item is ToolStripSeparator separator)
+                {
+                    separator.Margin = new Padding(0, sepMarginY, 0, sepMarginY);
+                }
+            }
+
+            _appliedMenuStyles[menu] = state;
+        }
+        finally
+        {
+            menu.ResumeLayout(true);
+        }
+    }
+
+    private void PopulateMailboxMenu(AggregatedMailState state)
+    {
+        var lang = _settings.Language;
+        var menuSize = TrayMenuSizes.Normalize(_settings.TrayMenuSize);
+        var metrics = Theme.GetTrayMenuMetrics(menuSize);
+        var dpi = ResolveMenuDpi(_mailboxMenu);
+        var itemPadY = Theme.Scale(metrics.Spec.ItemVerticalPadding96, dpi);
+        var menuPadY = Theme.Scale(metrics.Spec.MenuVerticalPadding96, dpi);
+        var iconSize = Theme.Scale(metrics.Spec.IconSize96, dpi);
+
+        _mailboxMenu.SuspendLayout();
+        try
+        {
+            foreach (var old in _mailboxMenu.Items.Cast<ToolStripItem>().ToArray())
+            {
+                old.Image?.Dispose();
+                old.Dispose();
+            }
+
+            _mailboxMenu.ShowItemToolTips = false;
+            _mailboxMenu.Font = metrics.Font;
+            _mailboxMenu.Padding = new Padding(0, menuPadY, 0, menuPadY);
+            _mailboxMenu.ImageScalingSize = new Size(iconSize, iconSize);
+
+            if (state.Mailboxes.Count == 0)
+            {
+                var addFirstItem = new ToolStripMenuItem(AppStrings.TrayAddFirstMailbox(lang))
+                {
+                    Padding = new Padding(0, itemPadY, 0, itemPadY)
+                };
+                addFirstItem.Click += (_, _) =>
+                {
+                    ShowMainWindow();
+                    _mainForm?.OpenAddMailboxFlow();
+                };
+                _mailboxMenu.Items.Add(addFirstItem);
+            }
+            else
+            {
+                foreach (var mailbox in state.Mailboxes)
+                {
+                    var preset = ProviderPresets.GetById(mailbox.PresetId, lang);
+                    var dotColor = Theme.ResolveProviderDotColor(preset.AccentColorHex, mailbox.Enabled);
+
+                    var countLabel = FormatMenuCount(mailbox, lang);
+                    var mutedMark = mailbox.NotificationsEnabled ? string.Empty : AppStrings.TrayMutedSuffix(lang);
+                    var item = new ToolStripMenuItem
+                    {
+                        Text = $"{mailbox.DisplayName}{mutedMark}".Replace("&", "&&"),
+                        ShortcutKeyDisplayString = countLabel,
+                        ShowShortcutKeys = true,
+                        Tag = GetMenuCountTone(mailbox),
+                        Image = IconRenderer.CreateMenuDotBitmap(dotColor, mailbox.HasError, iconSize),
+                        Font = (mailbox.UnreadCount ?? 0) > 0 ? metrics.BoldFont : metrics.Font,
+                        Padding = new Padding(0, itemPadY, 0, itemPadY)
+                    };
+
+                    item.Click += (_, _) => OpenMailbox(mailbox);
+                    _mailboxMenu.Items.Add(item);
+                }
+            }
+
+            _appliedMenuStyles[_mailboxMenu] = (menuSize, dpi);
+        }
+        finally
+        {
+            _mailboxMenu.ResumeLayout(true);
+        }
+    }
+
+    private void BuildServiceMenu()
+    {
+        _refreshMenuItem.Click += (_, _) => _coordinator.TriggerManualRefreshAll();
+        _trayMenu.Items.Add(_refreshMenuItem);
+
+        _manageMenuItem.Click += (_, _) => ShowMainWindow();
+        _trayMenu.Items.Add(_manageMenuItem);
+        _trayMenu.Items.Add(new ToolStripSeparator());
+
+        _notificationsMenuItem.Click += (_, _) => ToggleGlobalNotificationsFromTray();
+        _trayMenu.Items.Add(_notificationsMenuItem);
+
+        _autoStartMenuItem.Click += (_, _) => ToggleAutoStartFromTray();
+        _trayMenu.Items.Add(_autoStartMenuItem);
+
+        _smallMenuSizeItem.Click += (_, _) => SwitchMenuSizeFromTray(TrayMenuSizes.Small);
+        _mediumMenuSizeItem.Click += (_, _) => SwitchMenuSizeFromTray(TrayMenuSizes.Medium);
+        _largeMenuSizeItem.Click += (_, _) => SwitchMenuSizeFromTray(TrayMenuSizes.Large);
+        _menuSizeMenuItem.DropDownItems.Add(_smallMenuSizeItem);
+        _menuSizeMenuItem.DropDownItems.Add(_mediumMenuSizeItem);
+        _menuSizeMenuItem.DropDownItems.Add(_largeMenuSizeItem);
+        ConfigureSubMenu(_menuSizeMenuItem);
+        _menuSizeMenuItem.DropDownOpening += (_, _) => UpdateMenuSizeChecks();
+        _trayMenu.Items.Add(_menuSizeMenuItem);
+
+        _englishMenuItem.Click += (_, _) => SwitchLanguageFromTray(AppLanguages.English);
+        _russianMenuItem.Click += (_, _) => SwitchLanguageFromTray(AppLanguages.Russian);
+        _languageMenuItem.DropDownItems.Add(_englishMenuItem);
+        _languageMenuItem.DropDownItems.Add(_russianMenuItem);
+        ConfigureSubMenu(_languageMenuItem);
+        _trayMenu.Items.Add(_languageMenuItem);
+        _lightThemeItem.Click += (_, _) =>
+        {
+            var next = _settings.Clone();
+            next.LightTheme = !next.LightTheme;
+            if (TryCommitFromTray(next)) _mainForm?.ApplyTheme(fromTray: true);
+        };
+        _trayMenu.Items.Add(_lightThemeItem);
+
+        _trayMenu.Items.Add(new ToolStripSeparator());
+
+        _exitMenuItem.Click += (_, _) => ExitApplication();
+        _trayMenu.Items.Add(_exitMenuItem);
+
+        UpdateServiceMenuTexts();
+
+        _trayMenu.Opening += (_, _) =>
+        {
+            if (_mailboxMenu.Visible) _mailboxMenu.Close();
+            ApplyMenuMetrics(_trayMenu, _settings.TrayMenuSize);
+            _refreshMenuItem.Enabled = _coordinator.CurrentState.ActiveMailboxCount > 0;
+            _notificationsMenuItem.Checked = _settings.SoundEnabled || _settings.SystemNotificationsEnabled;
+            _autoStartMenuItem.Checked = _settings.LaunchOnStartup;
+            UpdateMenuSizeChecks();
+            _englishMenuItem.Checked = string.Equals(_settings.Language, AppLanguages.English, StringComparison.OrdinalIgnoreCase);
+            _russianMenuItem.Checked = string.Equals(_settings.Language, AppLanguages.Russian, StringComparison.OrdinalIgnoreCase);
+        };
+    }
+
+    private void UpdateServiceMenuTexts()
+    {
+        var lang = _settings.Language;
+        _refreshMenuItem.Text = AppStrings.TrayMenuCheckNow(lang);
+        _manageMenuItem.Text = AppStrings.TrayMenuManageMailboxes(lang);
+        _notificationsMenuItem.Text = AppStrings.TrayMenuSoundAndNotifications(lang).Replace("&", "&&");
+        _autoStartMenuItem.Text = AppStrings.TrayMenuLaunchOnStartup(lang);
+        _menuSizeMenuItem.Text = AppStrings.TrayMenuSize(lang);
+        _smallMenuSizeItem.Text = AppStrings.TrayMenuSizeOption(TrayMenuSizes.Small, lang);
+        _mediumMenuSizeItem.Text = AppStrings.TrayMenuSizeOption(TrayMenuSizes.Medium, lang);
+        _largeMenuSizeItem.Text = AppStrings.TrayMenuSizeOption(TrayMenuSizes.Large, lang);
+        _lightThemeItem.Text = lang == "ru" ? "Светлая тема" : "Light theme";
+        _lightThemeItem.Checked = _settings.LightTheme;
+        _languageMenuItem.Text = AppStrings.TrayMenuLanguage(lang);
+        _exitMenuItem.Text = AppStrings.TrayMenuExit(lang);
+    }
+
+    private void UpdateMenuSizeChecks()
+    {
+        var current = TrayMenuSizes.Normalize(_settings.TrayMenuSize);
+        _smallMenuSizeItem.Checked = string.Equals(current, TrayMenuSizes.Small, StringComparison.OrdinalIgnoreCase);
+        _mediumMenuSizeItem.Checked = string.Equals(current, TrayMenuSizes.Medium, StringComparison.OrdinalIgnoreCase);
+        _largeMenuSizeItem.Checked = string.Equals(current, TrayMenuSizes.Large, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void SwitchMenuSizeFromTray(string menuSize)
+    {
+        var normalized = TrayMenuSizes.Normalize(menuSize);
+        if (string.Equals(_settings.TrayMenuSize, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var next = _settings.Clone();
+        next.TrayMenuSize = normalized;
+        if (TryCommitFromTray(next))
+        {
+            _mainForm?.SyncTrayMenuSize(normalized);
+        }
+    }
+
+    private void SwitchLanguageFromTray(string language)
+    {
+        var normalized = AppLanguages.Normalize(language);
+        if (string.Equals(_settings.Language, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var next = _settings.Clone();
+        next.Language = normalized;
+        if (TryCommitFromTray(next))
+        {
+            _mainForm?.SyncLanguage(normalized);
+        }
+    }
+
+    private void ToggleGlobalNotificationsFromTray()
+    {
+        var currentlyOn = _settings.SoundEnabled || _settings.SystemNotificationsEnabled;
+        var nextState = !currentlyOn;
+        var next = _settings.Clone();
+        next.SoundEnabled = next.SystemNotificationsEnabled = nextState;
+        if (TryCommitFromTray(next))
+            _mainForm?.SyncGlobalNotificationToggles(nextState, nextState);
+    }
+
+    private void ToggleAutoStartFromTray()
+    {
+        var next = _settings.Clone();
+        next.LaunchOnStartup = !next.LaunchOnStartup;
+        if (TryCommitFromTray(next))
+            _mainForm?.SyncAutoStartToggle(next.LaunchOnStartup);
+    }
+
+    private bool TryCommitFromTray(AppSettings next)
+    {
+        try
+        {
+            CommitSettings(next, null, null);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("Ошибка изменения настроек из трея.", ex);
+            _notifyIcon.ShowBalloonTip(4000, AppStrings.TraySettingsNotSavedTitle(_settings.Language), ex.Message, ToolTipIcon.Warning);
+            return false;
+        }
+    }
+
+    private void CommitSettings(AppSettings next, string? mailboxId, string? password)
+    {
+        next.Normalize();
+        var previousLanguage = _settings.Language;
+        var previousMenuSize = _settings.TrayMenuSize;
+        _writer.Save(_settings, next, mailboxId, password);
+        _settings = next.Clone();
+        AppStrings.CurrentLanguage = _settings.Language;
+        if (Theme.Light != _settings.LightTheme)
+        {
+            Theme.Light = _settings.LightTheme;
+            _lightThemeItem.Checked = Theme.Light;
+            foreach (var menu in _appliedMenuStyles.Keys)
+            {
+                menu.BackColor = Theme.Surface;
+                menu.ForeColor = Theme.TextPrimary;
+                menu.Invalidate();
+            }
+            _mainForm?.ApplyTheme();
+        }
+        var restart = mailboxId != null && !string.IsNullOrEmpty(password)
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) { mailboxId }
+            : null;
+        _coordinator.ApplySettings(_settings, restart);
+
+        if (!string.Equals(previousLanguage, _settings.Language, StringComparison.OrdinalIgnoreCase))
+        {
+            _currentState = _coordinator.CurrentState;
+            UpdateServiceMenuTexts();
+            UpdateTrayVisuals(_currentState);
+            _mainForm?.ApplyLanguage(_settings.Language);
+        }
+
+        if (!string.Equals(previousMenuSize, _settings.TrayMenuSize, StringComparison.OrdinalIgnoreCase))
+        {
+            ApplyMenuSize(_settings.TrayMenuSize);
+        }
+    }
+
+    private void ShowMainWindow()
+    {
+        if (_mailboxMenu.Visible) _mailboxMenu.Close();
+        if (_exiting)
+        {
+            return;
+        }
+
+        if (_mainForm is null || _mainForm.IsDisposed)
+        {
+            _mainForm = new MainForm(
+                initialSettings: _settings,
+                initialState: _currentState,
+                credentialStore: _credentialStore,
+                webLauncher: _webLauncher,
+                coordinator: _coordinator,
+                logger: _logger,
+                onSettingsCommitted: CommitSettings);
+        }
+
+        if (!_mainForm.Visible)
+        {
+            _mainForm.Show();
+        }
+
+        if (_mainForm.WindowState == FormWindowState.Minimized)
+        {
+            _mainForm.WindowState = FormWindowState.Normal;
+        }
+
+        _mainForm.Activate();
+    }
+
+    private void ExitApplication()
+    {
+        if (_exiting)
+        {
+            return;
+        }
+
+        _exiting = true;
+        _logger.Info("Завершение Почтовой чекалки.");
+        _activationWatchCts.Cancel();
+
+        _coordinator.StateChanged -= OnCoordinatorStateChanged;
+        _coordinator.MailIncreased -= OnCoordinatorMailIncreased;
+
+        if (_mailboxMenu.Visible)
+        {
+            _mailboxMenu.Close();
+        }
+
+        if (_trayMenu.Visible)
+        {
+            _trayMenu.Close();
+        }
+
+        _notifyIcon.Visible = false;
+
+        if (_mainForm is not null && !_mainForm.IsDisposed)
+        {
+            _mainForm.AllowApplicationExit();
+            _mainForm.Close();
+            _mainForm.Dispose();
+            _mainForm = null;
+        }
+
+        try
+        {
+            _coordinator.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
+        }
+        catch
+        {
+            // Не блокируем выход приложения.
+        }
+
+        ExitThread();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !_disposed)
+        {
+            _disposed = true;
+            _activationWatchCts.Cancel();
+            try
+            {
+                _signalWatcherTask?.Wait(TimeSpan.FromMilliseconds(500));
+            }
+            catch
+            {
+                // Не блокируем освобождение ресурсов при завершении.
+            }
+
+            _activationWatchCts.Dispose();
+
+            _notifyIcon.Visible = false;
+            _notifyIcon.Dispose();
+
+            foreach (ToolStripItem item in _mailboxMenu.Items)
+            {
+                item.Image?.Dispose();
+            }
+
+            _mailboxMenu.Dispose();
+            _trayMenu.Dispose();
+            _currentTrayIcon?.Dispose();
+            _uiMarshaller.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private void PostToUi(Action action)
+    {
+        if (_exiting || _uiMarshaller.IsDisposed || !_uiMarshaller.IsHandleCreated)
+        {
+            return;
+        }
+
+        try
+        {
+            _uiMarshaller.BeginInvoke(action);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Приложение завершает работу.
+        }
+        catch (InvalidOperationException)
+        {
+            // Дескриптор уже уничтожен.
+        }
+    }
+
+    private static Icon CreateScaledTrayIcon(int totalUnread, bool hasErrors, bool isChecking)
+    {
+        var iconSize = Math.Max(16, Math.Max(SystemInformation.SmallIconSize.Width, 32));
+        return IconRenderer.CreateTrayIcon(totalUnread, hasErrors, isChecking, iconSize);
+    }
+
+    private static TrayMenuCountTone GetMenuCountTone(MailboxSnapshot mailbox)
+    {
+        if (!mailbox.Enabled || mailbox.State == MailboxConnectionState.Pending)
+        {
+            return TrayMenuCountTone.Muted;
+        }
+
+        if (mailbox.HasError)
+        {
+            return TrayMenuCountTone.Error;
+        }
+
+        return (mailbox.UnreadCount ?? 0) == 0
+            ? TrayMenuCountTone.Muted
+            : TrayMenuCountTone.Default;
+    }
+
+    private static string FormatMenuCount(MailboxSnapshot mailbox, string language)
+    {
+        if (!mailbox.Enabled)
+        {
+            return AppStrings.TrayCountOff(language);
+        }
+
+        if (mailbox.HasError)
+        {
+            return mailbox.UnreadCount.HasValue ? $"{mailbox.UnreadCount} (!)" : AppStrings.TrayCountError(language);
+        }
+
+        if (mailbox.State == MailboxConnectionState.Pending)
+        {
+            return "…";
+        }
+
+        return mailbox.UnreadCount is > 0 ? mailbox.UnreadCount.Value.ToString() : string.Empty;
+    }
+}

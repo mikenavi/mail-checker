@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RootNamespace>MailChecker.App</RootNamespace>
+    <AssemblyName>MailChecker</AssemblyName>
+    <Product>Mail Checker</Product>
+    <AssemblyTitle>Mail Checker</AssemblyTitle>
+    <Description>Windows system tray IMAP mail checker</Description>
+    <StartupObject>MailChecker.App.Program</StartupObject>
+    <ApplicationIcon>Assets\MailChecker.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MailChecker.Core\MailChecker.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\MailChecker.ico">
+      <LogicalName>MailChecker.App.Assets.MailChecker.ico</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\MailChecker.Web\dist\index.html')">
+    <EmbeddedResource Include="..\MailChecker.Web\dist\**\*">
+      <LogicalName>MailChecker.App.WebDist.%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <Target Name="NotifyIfWebDistMissing" BeforeTargets="BeforeBuild" Condition="!Exists('..\MailChecker.Web\dist\index.html')">
+    <Message Importance="High" Text="MailChecker: сборка фронтенда не найдена (..\MailChecker.Web\dist\index.html). Перед сборкой MailChecker.App выполните «npm run build» в src/MailChecker.Web." />
+  </Target>
+</Project>

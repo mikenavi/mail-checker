@@ -1,0 +1,546 @@
+using MailChecker.Core.Models;
+using MailChecker.Core.Services;
+
+namespace MailChecker.Core.Localization;
+
+/// <summary>
+/// Supported UI languages with English as the default.
+/// </summary>
+public static class AppLanguages
+{
+    public const string English = "en";
+    public const string Russian = "ru";
+    public const string Default = English;
+
+    public static string Normalize(string? language)
+    {
+        if (string.IsNullOrWhiteSpace(language))
+        {
+            return Default;
+        }
+
+        var trimmed = language.Trim();
+        if (trimmed.Equals(Russian, StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("ru-", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("ru_", StringComparison.OrdinalIgnoreCase))
+        {
+            return Russian;
+        }
+
+        return Default;
+    }
+}
+
+/// <summary>
+/// Semantic IMAP check error codes so active errors re-localize immediately when the user switches language.
+/// </summary>
+public enum ImapErrorCode
+{
+    MissingAppPassword = 1,
+    PasswordMissingInStore = 2,
+    AuthFailed = 3,
+    TlsError = 4,
+    SslHandshakeFailed = 5,
+    CommandRejected = 6,
+    ProtocolDisconnected = 7,
+    ServerUnreachable = 8,
+    NetworkError = 9,
+    FolderNotFound = 10,
+    FolderUnreadUnavailable = 11,
+    ConnectionInterrupted = 12,
+    IdleInterrupted = 13,
+    TemporaryCheckError = 14,
+    DefaultCheckError = 15
+}
+
+/// <summary>
+/// Centralized EN/RU localization strings for MailChecker.Core and MailChecker.App.
+/// </summary>
+public static class AppStrings
+{
+    private static volatile string _currentLanguage = AppLanguages.Default;
+
+    public static string CurrentLanguage
+    {
+        get => _currentLanguage;
+        set => _currentLanguage = AppLanguages.Normalize(value);
+    }
+
+    public static string ResolveLanguage(string? language) =>
+        language is null ? _currentLanguage : AppLanguages.Normalize(language);
+
+    public static bool IsRussian(string? language = null) =>
+        string.Equals(ResolveLanguage(language), AppLanguages.Russian, StringComparison.OrdinalIgnoreCase);
+
+    private static string Pick(string? language, string en, string ru) =>
+        IsRussian(language) ? ru : en;
+
+    // General / App
+    public static string AppName(string? language = null) =>
+        Pick(language, "Mail Checker", "Почтовая чекалка");
+
+    public static string UntitledMailbox(string? language = null) =>
+        Pick(language, "Untitled", "Без названия");
+
+    public static string LanguageNativeName(string language) =>
+        string.Equals(AppLanguages.Normalize(language), AppLanguages.Russian, StringComparison.OrdinalIgnoreCase)
+            ? "Русский"
+            : "English";
+
+    // Mailbox validation
+    public static string ValidationDisplayNameRequired(string? language = null) =>
+        Pick(language,
+            "Enter a mailbox name (e.g., \"Work Gmail\").",
+            "Укажите название ящика (например, «Gmail рабочий»).");
+
+    public static string ValidationImapHostRequired(string? language = null) =>
+        Pick(language,
+            "Enter the IMAP server address (e.g., imap.gmail.com).",
+            "Укажите адрес IMAP-сервера (например, imap.gmail.com).");
+
+    public static string ValidationImapHostNoSpaces(string? language = null) =>
+        Pick(language,
+            "The IMAP server address must not contain spaces.",
+            "Адрес IMAP-сервера не должен содержать пробелы.");
+
+    public static string ValidationImapPortRange(string? language = null) =>
+        Pick(language,
+            "The IMAP port must be between 1 and 65535 (typically 993).",
+            "Порт IMAP должен быть в диапазоне от 1 до 65535 (обычно 993).");
+
+    public static string ValidationUsernameRequired(string? language = null) =>
+        Pick(language,
+            "Enter the mailbox username or email address.",
+            "Укажите логин или email почтового ящика.");
+
+    public static string ValidationPasswordRequired(string? language = null) =>
+        Pick(language,
+            "Enter an app password (it will be stored in Windows Credential Manager).",
+            "Введите пароль приложения (он будет сохранён в Диспетчере учётных данных Windows).");
+
+    public static string ValidationInvalidWebmailUrl(string? language = null) =>
+        Pick(language,
+            "Invalid webmail URL.",
+            "Некорректная ссылка веб-почты.");
+
+    // WebUrlValidator
+    public static string UrlNotSpecified(string? language = null) =>
+        Pick(language,
+            "Webmail URL is not specified.",
+            "Ссылка веб-почты не указана.");
+
+    public static string UrlMustBeAbsolute(string? language = null) =>
+        Pick(language,
+            "Enter a full URL starting with https:// or http://.",
+            "Введите полную ссылку, начинающуюся с https:// или http://.");
+
+    public static string UrlOnlyHttpHttps(string? language = null) =>
+        Pick(language,
+            "Only http:// and https:// web URLs are allowed.",
+            "Разрешены только веб-ссылки http:// и https://.");
+
+    public static string UrlMissingHost(string? language = null) =>
+        Pick(language,
+            "The webmail URL is missing a host name.",
+            "В ссылке веб-почты отсутствует адрес сайта.");
+
+    // IMAP errors & connection test
+    public static string FormatImapError(ImapErrorCode code, string? argument = null, string? language = null)
+    {
+        var folder = string.IsNullOrWhiteSpace(argument) ? "INBOX" : argument;
+        return code switch
+        {
+            ImapErrorCode.MissingAppPassword => Pick(language,
+                "App password is not set in Windows Credential Manager.",
+                "Не задан пароль приложения в Диспетчере учётных данных Windows."),
+            ImapErrorCode.PasswordMissingInStore => Pick(language,
+                "App password was not found in Windows Credential Manager. Open mailbox settings and save the password.",
+                "Пароль приложения не найден в Диспетчере учётных данных Windows. Откройте настройки ящика и сохраните пароль."),
+            ImapErrorCode.AuthFailed => Pick(language,
+                "Sign-in failed: check your username, app password, and that IMAP access is enabled.",
+                "Ошибка входа: проверьте логин, пароль приложения и включён ли доступ по IMAP."),
+            ImapErrorCode.TlsError => Pick(language,
+                "TLS/SSL error while connecting to the IMAP server. Check the port and encryption mode.",
+                "Ошибка TLS/SSL при подключении к IMAP-серверу. Проверьте порт и режим шифрования."),
+            ImapErrorCode.SslHandshakeFailed => Pick(language,
+                "Failed to establish a secure TLS connection to the server.",
+                "Не удалось установить защищённое TLS-соединение с сервером."),
+            ImapErrorCode.CommandRejected => Pick(language,
+                "The IMAP server rejected the command. Check your IMAP access settings.",
+                "IMAP-сервер отклонил команду. Проверьте настройки доступа по IMAP."),
+            ImapErrorCode.ProtocolDisconnected => Pick(language,
+                "IMAP protocol error. Reconnecting automatically.",
+                "Разрыв протокола IMAP. Будет выполнено переподключение."),
+            ImapErrorCode.ServerUnreachable => Pick(language,
+                "IMAP server is unreachable. Check your internet connection and server address.",
+                "Сервер IMAP недоступен. Проверьте интернет-соединение и адрес сервера."),
+            ImapErrorCode.NetworkError => Pick(language,
+                "Network error while communicating with the IMAP server.",
+                "Сетевая ошибка при обмене с IMAP-сервером."),
+            ImapErrorCode.FolderNotFound => Pick(language,
+                $"Folder \"{folder}\" was not found on the server.",
+                $"Папка «{folder}» не найдена на сервере."),
+            ImapErrorCode.FolderUnreadUnavailable => Pick(language,
+                $"The server did not return the unread count for folder \"{folder}\".",
+                $"Сервер не вернул число непрочитанных для папки «{folder}»."),
+            ImapErrorCode.ConnectionInterrupted => Pick(language,
+                "Connection to the IMAP server was interrupted.",
+                "Соединение с IMAP-сервером прервано."),
+            ImapErrorCode.IdleInterrupted => Pick(language,
+                "IMAP IDLE connection was interrupted. Reconnecting…",
+                "Соединение IMAP IDLE прервано, выполняется переподключение."),
+            ImapErrorCode.TemporaryCheckError => Pick(language,
+                "Temporary error while checking the mailbox. Will retry automatically.",
+                "Временная ошибка при проверке ящика. Выполнится повторная попытка."),
+            _ => Pick(language,
+                "Failed to check mailbox.",
+                "Не удалось проверить ящик.")
+        };
+    }
+
+    public static string ConnectionTestPasswordRequired(string? language = null) =>
+        Pick(language,
+            "Enter an app password to test the connection.",
+            "Введите пароль приложения для проверки подключения.");
+
+    public static string ConnectionTestSuccess(int unreadCount, bool supportsIdle, string? language = null)
+    {
+        if (IsRussian(language))
+        {
+            var modeText = supportsIdle ? "IDLE поддерживается" : "режим опроса";
+            return $"Подключение успешно · Непрочитанных: {unreadCount} · {modeText}";
+        }
+
+        var enMode = supportsIdle ? "IDLE supported" : "polling mode";
+        return $"Connection successful · Unread: {unreadCount} · {enMode}";
+    }
+
+    public static string ConnectionTestCancelled(string? language = null) =>
+        Pick(language,
+            "Connection test was canceled.",
+            "Проверка подключения отменена.");
+
+    public static string ConnectionTestUnexpectedError(string? language = null) =>
+        Pick(language,
+            "Failed to connect to the server. Check your settings.",
+            "Не удалось подключиться к серверу. Проверьте настройки.");
+
+    // Tray & notifications
+    public static string TrayStarting(string? language = null) =>
+        Pick(language,
+            "Mail Checker: starting…",
+            "Почтовая чекалка: запуск…");
+
+    public static string TrayTooltipNoMailboxes(string? language = null) =>
+        Pick(language,
+            "Mail Checker: no mailboxes added",
+            "Почтовая чекалка: ящики не добавлены");
+
+    public static string TrayTooltipPrefix(string? language = null) =>
+        Pick(language, "Mail: ", "Почта: ");
+
+    public static string TrayTooltipNoNewMail(string? language = null) =>
+        Pick(language, "no new mail", "нет новых писем");
+
+    public static string TrayTooltipUnreadCount(int count, string? language = null)
+    {
+        if (IsRussian(language))
+        {
+            return $"{count} {UnreadNotificationEngine.Pluralize(count, "непрочитанное", "непрочитанных", "непрочитанных")}";
+        }
+
+        return $"{count} unread";
+    }
+
+    public static string TrayTooltipErrorCount(int count, string? language = null)
+    {
+        if (IsRussian(language))
+        {
+            return $"{count} {UnreadNotificationEngine.Pluralize(count, "ошибка", "ошибки", "ошибок")}";
+        }
+
+        return count == 1 ? "1 error" : $"{count} errors";
+    }
+
+    public static string NotificationBody(int delta, int currentCount, bool hasWebmailUrl, string? language = null)
+    {
+        string body;
+        if (IsRussian(language))
+        {
+            var addedWord = UnreadNotificationEngine.Pluralize(delta, "новое письмо", "новых письма", "новых писем");
+            body = $"+{delta} {addedWord} (всего непрочитанных: {currentCount})";
+            if (hasWebmailUrl)
+            {
+                body += "\nНажмите, чтобы открыть ящик";
+            }
+
+            return body;
+        }
+
+        var enWord = delta == 1 ? "new email" : "new emails";
+        body = $"+{delta} {enWord} (total unread: {currentCount})";
+        if (hasWebmailUrl)
+        {
+            body += "\nClick to open mailbox";
+        }
+
+        return body;
+    }
+
+    public static string TrayAddFirstMailbox(string? language = null) =>
+        Pick(language,
+            "Add first mailbox…",
+            "Добавить первый почтовый ящик…");
+
+    public static string TrayMutedSuffix(string? language = null) =>
+        Pick(language, " (muted)", " (тихо)");
+
+    public static string TrayCountOff(string? language = null) =>
+        Pick(language, "off", "выкл");
+
+    public static string TrayCountError(string? language = null) =>
+        Pick(language, "error", "ошибка");
+
+    public static string TrayModePolling(string? language = null) =>
+        Pick(language, "Polling", "Опрос");
+
+    public static string TrayMailboxTooltipDisabled(string username, string? language = null) =>
+        Pick(language,
+            $"{username} — checking disabled",
+            $"{username} — проверка отключена");
+
+    public static string TrayMailboxTooltipReady(string username, bool usingIdle, bool hasWebmailUrl, string? language = null)
+    {
+        var mode = usingIdle ? "IMAP IDLE" : TrayModePolling(language);
+        if (!hasWebmailUrl)
+        {
+            return $"{username} ({mode})";
+        }
+
+        return Pick(language,
+            $"{username} ({mode}) · click to open webmail",
+            $"{username} ({mode}) · нажмите, чтобы открыть веб-почту");
+    }
+
+    public static string TrayOpenMailboxUrlMissing(string? language = null) =>
+        Pick(language,
+            "Specify a webmail URL in mailbox settings.",
+            "Укажите ссылку в настройках ящика.");
+
+    public static string TrayMenuCheckNow(string? language = null) =>
+        Pick(language, "Check now", "Проверить сейчас");
+
+    public static string TrayMenuManageMailboxes(string? language = null) =>
+        Pick(language, "Manage mailboxes…", "Настройка ящиков…");
+
+    public static string TrayMenuSoundAndNotifications(string? language = null) =>
+        Pick(language, "Sound & notifications", "Звук и уведомления");
+
+    public static string TrayMenuLaunchOnStartup(string? language = null) =>
+        Pick(language, "Launch on Windows startup", "Автозапуск с Windows");
+
+    public static string TrayMenuSize(string? language = null) =>
+        Pick(language, "Menu size", "Размер меню");
+
+    public static string TrayMenuSizeOption(string menuSize, string? language = null) =>
+        TrayMenuSizes.Normalize(menuSize) switch
+        {
+            TrayMenuSizes.Medium => Pick(language, "Medium", "Средний"),
+            TrayMenuSizes.Large => Pick(language, "Large", "Большой"),
+            _ => Pick(language, "Small", "Маленький")
+        };
+
+    public static string TrayMenuLanguage(string? language = null) =>
+        Pick(language, "Language", "Язык");
+
+    public static string TrayMenuExit(string? language = null) =>
+        Pick(language, "Exit", "Выход");
+
+    public static string TraySettingsNotSavedTitle(string? language = null) =>
+        Pick(language, "Settings not saved", "Настройки не сохранены");
+
+    // Platform services & credentials
+    public static string RegistryAutoStartOpenFailed(string? language = null) =>
+        Pick(language,
+            "Failed to open the Windows startup registry key.",
+            "Не удалось открыть ветку автозапуска реестра Windows.");
+
+    public static string ExecutablePathNotFound(string? language = null) =>
+        Pick(language,
+            "Failed to determine the executable file path.",
+            "Не удалось определить путь к исполняемому файлу.");
+
+    public static string BrowserOpenFailed(string details, string? language = null) =>
+        Pick(language,
+            $"Failed to open browser: {details}",
+            $"Не удалось открыть браузер: {details}");
+
+    public static string CredentialPasswordEmpty(string? language = null) =>
+        Pick(language,
+            "Password cannot be empty.",
+            "Пароль не может быть пустым.");
+
+    public static string CredentialPasswordTooLarge(string? language = null) =>
+        Pick(language,
+            "Password exceeds the maximum size for Windows Credential Manager.",
+            "Пароль превышает максимальный размер хранилища Windows Credential Manager.");
+
+    public static string CredentialComment(string? language = null) =>
+        Pick(language,
+            "Mail Checker (IMAP app password)",
+            "Почтовая чекалка (IMAP пароль приложения)");
+
+    public static string CredentialSaveFailed(int errorCode, string? language = null) =>
+        Pick(language,
+            $"Failed to save password in Windows Credential Manager (code {errorCode}).",
+            $"Не удалось сохранить пароль в Диспетчере учётных данных Windows (код {errorCode}).");
+
+    public static string CredentialReadFailed(int errorCode, string? language = null) =>
+        Pick(language,
+            $"Failed to read password from Windows Credential Manager (code {errorCode}).",
+            $"Не удалось прочитать пароль из Диспетчера учётных данных Windows (код {errorCode}).");
+
+    public static string CredentialDeleteFailed(int errorCode, string? language = null) =>
+        Pick(language,
+            $"Failed to delete password from Windows Credential Manager (code {errorCode}).",
+            $"Не удалось удалить пароль из Диспетчера учётных данных Windows (код {errorCode}).");
+
+    public static string MailboxIdEmpty(string? language = null) =>
+        Pick(language,
+            "Mailbox ID cannot be empty.",
+            "Идентификатор ящика не может быть пустым.");
+
+    // WebViewBridge IPC
+    public static string BridgeUnsupportedCommand(string? language = null) =>
+        Pick(language, "Unsupported command.", "Неподдерживаемая команда.");
+
+    public static string BridgeSaveSettingsFailed(string? language = null) =>
+        Pick(language,
+            "Failed to save settings. Check access to the settings file and Windows storage.",
+            "Не удалось сохранить настройки. Проверьте доступ к файлу настроек и хранилищу Windows.");
+
+    public static string BridgeInternalError(string? language = null) =>
+        Pick(language,
+            "Internal error while processing the request.",
+            "Внутренняя ошибка обработки запроса.");
+
+    public static string BridgeInvalidMailboxParams(string? language = null) =>
+        Pick(language,
+            "Invalid mailbox settings.",
+            "Некорректные параметры ящика.");
+
+    public static string BridgeEditMailboxIdRequired(string? language = null) =>
+        Pick(language,
+            "Mailbox ID is required when editing.",
+            "Не указан идентификатор редактируемого ящика.");
+
+    public static string BridgeEditMailboxNotFound(string? language = null) =>
+        Pick(language,
+            "The mailbox being edited was not found.",
+            "Редактируемый ящик не найден.");
+
+    public static string BridgeMailboxSaved(string? language = null) =>
+        Pick(language,
+            "Mailbox saved. Background check started.",
+            "Ящик сохранён. Проверка запущена в фоне.");
+
+    public static string BridgeInvalidTestParams(string? language = null) =>
+        Pick(language,
+            "Invalid connection test parameters.",
+            "Некорректные параметры проверки подключения.");
+
+    public static string BridgeMailboxIdRequired(string? language = null) =>
+        Pick(language,
+            "Mailbox ID is not specified.",
+            "Не указан идентификатор ящика.");
+
+    public static string BridgeMailboxNotFound(string? language = null) =>
+        Pick(language,
+            "Mailbox not found.",
+            "Ящик не найден.");
+
+    public static string BridgeMailboxDeletedPasswordFailed(string? language = null) =>
+        Pick(language,
+            "The mailbox was deleted, but its password could not be removed from Windows Credential Manager.",
+            "Ящик удалён, но не удалось удалить его пароль из Диспетчера учётных данных Windows.");
+
+    public static string BridgeOpenWebmailMissingUrl(string? language = null) =>
+        Pick(language,
+            "Webmail URL is not specified.",
+            "Не указана ссылка веб-почты.");
+
+    public static string BridgeOpenWebmailSpecifyUrl(string? language = null) =>
+        Pick(language,
+            "Specify a webmail URL (https://...).",
+            "Укажите ссылку веб-почты (https://...).");
+
+    public static string BridgeInvalidGlobalSettings(string? language = null) =>
+        Pick(language,
+            "Invalid general settings.",
+            "Некорректные общие настройки.");
+
+    // MainForm fallback screens
+    public static string FallbackMissingDistTitle(string? language = null) =>
+        Pick(language,
+            "Application UI is not embedded in this build",
+            "Интерфейс приложения не встроен в сборку");
+
+    public static string FallbackMissingDistDescription(string? language = null) =>
+        Pick(language,
+            "The built frontend (src/MailChecker.Web/dist) is missing from MailChecker.exe resources. " +
+            "Run \"npm run build\" in src/MailChecker.Web, then rebuild the project.\n\n" +
+            "Background mail checking in the system tray is still running.",
+            "В ресурсах MailChecker.exe отсутствует собранный фронтенд (src/MailChecker.Web/dist). " +
+            "Соберите веб-интерфейс командой «npm run build» в src/MailChecker.Web, затем пересоберите проект.\n\n" +
+            "Фоновая проверка почты в системном трее продолжает работать.");
+
+    public static string FallbackRuntimeNotFoundTitle(string? language = null) =>
+        Pick(language,
+            "Microsoft Edge WebView2 Runtime required",
+            "Требуется Microsoft Edge WebView2 Runtime");
+
+    public static string FallbackRuntimeNotFoundDescription(string? language = null) =>
+        Pick(language,
+            "The mailbox settings window requires Microsoft Edge WebView2 Runtime (Evergreen), " +
+            "which is usually preinstalled on Windows 10/11.\n\n" +
+            "Install it from the official Microsoft website and click \"Retry\". " +
+            "Background mail checking and the tray icon continue working.",
+            "Для отображения окна настройки ящиков требуется компонент Microsoft Edge WebView2 Runtime (Evergreen), " +
+            "который обычно встроен в Windows 10/11.\n\n" +
+            "Установите его с официального сайта Microsoft и нажмите «Повторить». " +
+            "Фоновая проверка почты и иконка в трее продолжают работать.");
+
+    public static string FallbackInitFailedTitle(string? language = null) =>
+        Pick(language,
+            "Failed to load the interface window",
+            "Не удалось загрузить окно интерфейса");
+
+    public static string FallbackInitFailedDescription(string? language = null) =>
+        Pick(language,
+            "An error occurred while starting WebView2. Check that Microsoft Edge WebView2 Runtime is installed " +
+            "and that the user profile folder in LocalAppData is accessible.\n\n" +
+            "Background mail checking in the system tray is still running.",
+            "Произошла ошибка запуска компонента WebView2. Проверьте наличие Microsoft Edge WebView2 Runtime " +
+            "и права доступа к папке профиля пользователя в LocalAppData.\n\n" +
+            "Фоновая проверка почты в системном трее продолжает работать.");
+
+    public static string FallbackProcessExitedTitle(string? language = null) =>
+        Pick(language,
+            "WebView2 process exited unexpectedly",
+            "Процесс WebView2 завершился неожиданно");
+
+    public static string FallbackProcessExitedDescription(string? language = null) =>
+        Pick(language,
+            "Click \"Retry\" to reopen settings. Mail checking continues in the system tray.",
+            "Нажмите «Повторить», чтобы открыть настройки. Проверка почты продолжается в трее.");
+
+    public static string FallbackDownloadRuntimeButton(string? language = null) =>
+        Pick(language,
+            "Download WebView2 Runtime",
+            "Скачать WebView2 Runtime");
+
+    public static string FallbackRetryButton(string? language = null) =>
+        Pick(language,
+            "Retry",
+            "Повторить");
+}
