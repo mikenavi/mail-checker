@@ -100,6 +100,30 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+resolve_dotnet() {
+    if command -v dotnet >/dev/null 2>&1; then
+        command -v dotnet
+        return 0
+    fi
+    if [[ -n "${DOTNET_ROOT:-}" && -x "${DOTNET_ROOT}/dotnet" ]]; then
+        printf '%s\n' "${DOTNET_ROOT}/dotnet"
+        return 0
+    fi
+    return 1
+}
+
+run_node() {
+    if command -v node >/dev/null 2>&1; then
+        node "$@"
+    elif command -v mise >/dev/null 2>&1; then
+        mise exec -- node "$@"
+    elif [[ -x "${HOME}/.local/bin/mise" ]]; then
+        "${HOME}/.local/bin/mise" exec -- node "$@"
+    else
+        return 127
+    fi
+}
+
 run_npm() {
     if command -v npm >/dev/null 2>&1; then
         npm "$@"
@@ -131,8 +155,9 @@ check_dependencies() {
     local missing_runtime=0
 
     echo "Checking build toolchain:"
-    if command -v dotnet >/dev/null 2>&1; then
-        echo "  [OK] dotnet: $(dotnet --version)"
+    local dotnet_bin=""
+    if dotnet_bin="$(resolve_dotnet)"; then
+        echo "  [OK] dotnet: $("${dotnet_bin}" --version)"
     else
         echo "  [MISSING] dotnet (.NET 10 SDK required)"
         missing_build=1
@@ -196,8 +221,9 @@ if [[ "${CHECK_DEPS_ONLY}" == "true" ]]; then
     exit $?
 fi
 
-if ! command -v dotnet >/dev/null 2>&1; then
-    echo "Error: dotnet (.NET 10 SDK) is not installed or not on PATH." >&2
+DOTNET_BIN=""
+if ! DOTNET_BIN="$(resolve_dotnet)"; then
+    echo "Error: dotnet (.NET 10 SDK) is not installed, not on PATH, and not found under DOTNET_ROOT." >&2
     exit 1
 fi
 
@@ -231,14 +257,17 @@ PUBLISH_ARGS=(
 )
 
 if [[ "${SINGLE_FILE}" == "true" ]]; then
-    PUBLISH_ARGS+=(-p:PublishSingleFile=true)
+    PUBLISH_ARGS+=(-p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true)
+    if [[ "${SELF_CONTAINED}" == "true" && "${CONFIGURATION}" == "Release" ]]; then
+        PUBLISH_ARGS+=(-p:EnableCompressionInSingleFile=true)
+    fi
 fi
 
 if [[ "${CONFIGURATION}" == "Release" ]]; then
     PUBLISH_ARGS+=(-p:DebugType=None -p:DebugSymbols=false)
 fi
 
-dotnet "${PUBLISH_ARGS[@]}"
+"${DOTNET_BIN}" "${PUBLISH_ARGS[@]}"
 
 BIN_PATH="${OUTPUT_DIR}/mailchecker"
 if [[ ! -x "${BIN_PATH}" ]]; then
@@ -283,6 +312,17 @@ if [[ "${INSTALL_USER}" == "true" ]]; then
 
     ln -sfn "${INSTALLED_BIN}" "${LAUNCHER_LINK}"
 
+    ICONS_HICOLOR_DIR="${XDG_DATA}/icons/hicolor"
+    if [[ -f "${REPO_ROOT}/scripts/export-linux-icons.mjs" ]] && run_node "${REPO_ROOT}/scripts/export-linux-icons.mjs" --output-dir "${ICONS_HICOLOR_DIR}" >/dev/null 2>&1; then
+        ICON_NAME="mailchecker"
+    elif [[ -f "${REPO_ROOT}/src/MailChecker.App/Assets/MailChecker.svg" ]]; then
+        mkdir -p "${ICONS_HICOLOR_DIR}/scalable/apps"
+        cp "${REPO_ROOT}/src/MailChecker.App/Assets/MailChecker.svg" "${ICONS_HICOLOR_DIR}/scalable/apps/mailchecker.svg"
+        ICON_NAME="mailchecker"
+    else
+        ICON_NAME="mail-unread"
+    fi
+
     cat > "${DESKTOP_FILE}" <<EOF
 [Desktop Entry]
 Type=Application
@@ -290,19 +330,29 @@ Version=1.0
 Name=Mail Checker
 Name[ru]=Почтовая чекалка
 GenericName=IMAP Mail Notifier
-Comment=Background IMAP mail checker in the system tray
+GenericName[ru]=Проверка почты IMAP
+Comment=Monitor multiple IMAP mail accounts from the system tray
 Comment[ru]=Фоновая проверка почтовых ящиков IMAP в системном трее
 Exec="${INSTALLED_BIN}"
-Icon=mail-unread
+Icon=${ICON_NAME}
 Terminal=false
 Categories=Network;Email;
+Keywords=mail;email;imap;gmail;yandex;tray;notifier;
 StartupNotify=false
 EOF
+
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database -q "${APPLICATIONS_DIR}" || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t -f "${ICONS_HICOLOR_DIR}" || true
+    fi
 
     echo "==> Installed:"
     echo "    Binary:        ${INSTALLED_BIN}"
     echo "    CLI symlink:   ${LAUNCHER_LINK}"
     echo "    Desktop entry: ${DESKTOP_FILE}"
+    echo "    Icons:         ${ICONS_HICOLOR_DIR}"
     echo "    User config:   ${XDG_CONFIG_HOME:-${HOME}/.config}/mailchecker/settings.json (unchanged)"
     echo "    Logs:          ${XDG_STATE_HOME:-${HOME}/.local/state}/mailchecker/logs/mailchecker.log"
 fi

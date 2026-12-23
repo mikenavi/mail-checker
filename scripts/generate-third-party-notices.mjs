@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * Generates THIRD_PARTY_NOTICES.md for MailChecker binary releases from locally
- * restored packages (npm, NuGet including WebView2 SDK, and .NET 10 host/runtime packs)
- * plus source-level notices from the repository THIRD_PARTY_NOTICES.md.
+ * Generates THIRD_PARTY_NOTICES.md for MailChecker binary releases (Windows or Linux)
+ * from locally restored packages (npm, NuGet including WebView2 SDK on Windows, and
+ * .NET 10 host/runtime packs) plus source-level notices from the repository
+ * THIRD_PARTY_NOTICES.md.
  *
  * Performs strict validation checks and exits with a non-zero status code if any
  * expected package, license metadata, license text, or .NET notice file is missing.
@@ -34,7 +35,8 @@ function parseArgs(argv) {
     webManifest: null,
     appObjDir: null,
     depsJson: null,
-    rid: "win-x64",
+    target: null,
+    rid: null,
     dotnetRoot: null,
     requireSelfContained: true,
   };
@@ -71,6 +73,9 @@ function parseArgs(argv) {
       case "--deps-json":
         opts.depsJson = next();
         break;
+      case "--target":
+        opts.target = next().toLowerCase();
+        break;
       case "--rid":
         opts.rid = next();
         break;
@@ -92,9 +97,10 @@ function parseArgs(argv) {
             "  --base-notices <path>               Source THIRD_PARTY_NOTICES.md path",
             "  --web-dir <path>                    MailChecker.Web directory",
             "  --web-manifest <path>               Vite bundled-npm-packages.json manifest path",
-            "  --app-obj-dir <path>                MailChecker.App obj directory",
-            "  --deps-json <path>                  MailChecker.deps.json from self-contained publish",
-            "  --rid <rid>                         Target Runtime Identifier (default: win-x64)",
+            "  --target <windows|linux>            Release target platform (inferred from --rid if omitted)",
+            "  --app-obj-dir <path>                Host project obj directory (MailChecker.App or MailChecker.Linux)",
+            "  --deps-json <path>                  Published deps.json from self-contained publish",
+            "  --rid <rid>                         Target Runtime Identifier (default: win-x64 for windows, linux-x64 for linux)",
             "  --dotnet-root <path>                Explicit .NET SDK installation root",
             "  --allow-framework-dependent-only    Skip check for .NET self-contained runtime packs",
           ].join("\n"),
@@ -110,6 +116,21 @@ function parseArgs(argv) {
     fail("Missing required option --output <path>.");
   }
 
+  if (!opts.target) {
+    if (opts.rid && opts.rid.toLowerCase().startsWith("linux-")) {
+      opts.target = "linux";
+    } else {
+      opts.target = "windows";
+    }
+  }
+  if (opts.target !== "windows" && opts.target !== "linux") {
+    fail(`Unsupported --target '${opts.target}'. Expected 'windows' or 'linux'.`);
+  }
+
+  if (!opts.rid) {
+    opts.rid = opts.target === "linux" ? "linux-x64" : "win-x64";
+  }
+
   opts.output = resolve(opts.output);
   opts.baseNotices = opts.baseNotices
     ? resolve(opts.baseNotices)
@@ -122,7 +143,7 @@ function parseArgs(argv) {
     : resolve(opts.webDir, "obj", "bundled-npm-packages.json");
   opts.appObjDir = opts.appObjDir
     ? resolve(opts.appObjDir)
-    : resolve(opts.repoRoot, "src", "MailChecker.App", "obj");
+    : resolve(opts.repoRoot, "src", opts.target === "linux" ? "MailChecker.Linux" : "MailChecker.App", "obj");
   if (opts.depsJson) {
     opts.depsJson = resolve(opts.depsJson);
   }
@@ -492,7 +513,7 @@ function collectNpmPackages(opts, mitBody) {
   return results;
 }
 
-function findDepsJsonPath(appObjDir, rid) {
+function findDepsJsonPath(appObjDir, rid, target) {
   const releaseDir = join(appObjDir, "Release");
   if (!existsSync(releaseDir)) {
     return null;
@@ -503,8 +524,9 @@ function findDepsJsonPath(appObjDir, rid) {
     .map((d) => d.name)
     .sort();
 
+  const fileName = target === "linux" ? "mailchecker.deps.json" : "MailChecker.deps.json";
   for (const tfm of tfmDirs) {
-    const candidate = join(releaseDir, tfm, rid, "MailChecker.deps.json");
+    const candidate = join(releaseDir, tfm, rid, fileName);
     if (existsSync(candidate)) {
       return candidate;
     }
@@ -542,7 +564,7 @@ function hasRedistributedAssets(targetEntry) {
   return false;
 }
 
-function discoverDotnetRoots(explicitDotnetRoot) {
+function discoverDotnetRoots(explicitDotnetRoot, extraRoots = []) {
   const candidates = [];
   const add = (dir) => {
     if (!dir) {
@@ -560,6 +582,9 @@ function discoverDotnetRoots(explicitDotnetRoot) {
   add(process.env.DOTNET_ROOT);
   add(process.env.DOTNET_ROOT_X64);
   add(process.env.DOTNET_INSTALL_DIR);
+  for (const extra of extraRoots) {
+    add(extra);
+  }
 
   try {
     const info = execFileSync("dotnet", ["--info"], {
@@ -771,17 +796,23 @@ function resolveNuGetPackageLicense(pkgDir, id, version, mitBody, fallbackDotnet
 }
 
 function collectDotnetAndNuGetPackages(opts, mitBody) {
+  const projectHint =
+    opts.target === "linux"
+      ? "src/MailChecker.Linux/MailChecker.Linux.csproj"
+      : "src/MailChecker.App/MailChecker.App.csproj";
+  const depsFileHint = opts.target === "linux" ? "mailchecker.deps.json" : "MailChecker.deps.json";
+
   const assetsPath = join(opts.appObjDir, "project.assets.json");
   if (!existsSync(assetsPath)) {
     fail(
-      `project.assets.json not found at ${assetsPath}. Run 'dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r ${opts.rid} --self-contained true' first.`,
+      `project.assets.json not found at ${assetsPath}. Run 'dotnet publish ${projectHint} -c Release -r ${opts.rid} --self-contained true' first.`,
     );
   }
 
-  const depsJsonPath = opts.depsJson ?? findDepsJsonPath(opts.appObjDir, opts.rid);
+  const depsJsonPath = opts.depsJson ?? findDepsJsonPath(opts.appObjDir, opts.rid, opts.target);
   if (!depsJsonPath || !existsSync(depsJsonPath)) {
     fail(
-      `Published MailChecker.deps.json for RID '${opts.rid}' not found under ${opts.appObjDir}. Run self-contained 'dotnet publish' for ${opts.rid} first.`,
+      `Published ${depsFileHint} for RID '${opts.rid}' not found under ${opts.appObjDir}. Run self-contained 'dotnet publish' for ${opts.rid} first.`,
     );
   }
 
@@ -874,7 +905,15 @@ function collectDotnetAndNuGetPackages(opts, mitBody) {
 
   const frameworks = Object.values(assets.project?.frameworks ?? {});
   const ridSuffixLower = `.${opts.rid.toLowerCase()}`;
+  const assetSdkRoots = [];
   for (const fw of frameworks) {
+    if (typeof fw?.runtimeIdentifierGraphPath === "string" && fw.runtimeIdentifierGraphPath.trim()) {
+      assetSdkRoots.push(resolve(dirname(fw.runtimeIdentifierGraphPath), "..", ".."));
+    }
+
+    const referencedFrameworkIds = Object.keys(fw?.frameworkReferences ?? {}).map((name) => name.toLowerCase());
+    const hasAspNetCoreRef = referencedFrameworkIds.some((name) => name.startsWith("microsoft.aspnetcore."));
+
     for (const dd of fw?.downloadDependencies ?? []) {
       if (!dd || typeof dd.name !== "string") {
         continue;
@@ -884,6 +923,11 @@ function collectDotnetAndNuGetPackages(opts, mitBody) {
         continue;
       }
       if (!lowerName.includes(".runtime.") && !lowerName.includes(".host.")) {
+        continue;
+      }
+      // .NET SDKs may list Microsoft.AspNetCore.App.Runtime.* in downloadDependencies even when
+      // the project does not reference ASP.NET Core and never bundles it into publish output.
+      if (lowerName.startsWith("microsoft.aspnetcore.") && !hasAspNetCoreRef) {
         continue;
       }
       const version = parseNuGetRangeVersion(dd.version);
@@ -906,37 +950,37 @@ function collectDotnetAndNuGetPackages(opts, mitBody) {
   }
   nugetPackages.sort((a, b) => a.id.localeCompare(b.id) || a.version.localeCompare(b.version));
 
-  // Verify mandatory NuGet packages (direct + transitive + WebView2)
+  // Verify mandatory NuGet packages (direct + transitive, plus WebView2 on Windows)
   const nugetByLowerId = new Map(nugetPackages.map((p) => [p.id.toLowerCase(), p]));
-  const requiredNuGet = [
-    "microsoft.web.webview2",
-    "mailkit",
-    "mimekit",
-    "bouncycastle.cryptography",
-  ];
+  const requiredNuGet =
+    opts.target === "linux"
+      ? ["mailkit", "mimekit", "bouncycastle.cryptography", "system.security.cryptography.pkcs"]
+      : ["microsoft.web.webview2", "mailkit", "mimekit", "bouncycastle.cryptography"];
   for (const req of requiredNuGet) {
     if (!nugetByLowerId.has(req)) {
       fail(`Required NuGet package '${req}' is missing from resolved publish graph.`);
     }
   }
 
-  const webView2Pkg = nugetByLowerId.get("microsoft.web.webview2");
-  if (!webView2Pkg.resolvedFromLocalFile) {
-    fail("Microsoft.Web.WebView2 license must be loaded from its local package LICENSE.txt file.");
-  }
-  if (!webView2Pkg.licenseTexts.some((l) => /webview2|microsoft/i.test(l.text))) {
-    fail("Microsoft.Web.WebView2 license text failed content sanity check.");
+  if (opts.target === "windows") {
+    const webView2Pkg = nugetByLowerId.get("microsoft.web.webview2");
+    if (!webView2Pkg.resolvedFromLocalFile) {
+      fail("Microsoft.Web.WebView2 license must be loaded from its local package LICENSE.txt file.");
+    }
+    if (!webView2Pkg.licenseTexts.some((l) => /webview2|microsoft/i.test(l.text))) {
+      fail("Microsoft.Web.WebView2 license text failed content sanity check.");
+    }
   }
 
   // 4. Resolve .NET host & runtime packs locally
-  const dotnetRoots = discoverDotnetRoots(opts.dotnetRoot);
+  const dotnetRoots = discoverDotnetRoots(opts.dotnetRoot, assetSdkRoots);
   const hostPackId = `microsoft.netcore.app.host.${opts.rid.toLowerCase()}`;
   const coreRuntimePackId = `microsoft.netcore.app.runtime.${opts.rid.toLowerCase()}`;
   const desktopRuntimePackId = `microsoft.windowsdesktop.app.runtime.${opts.rid.toLowerCase()}`;
 
-  // When building natively on Windows x64 for win-x64, MSBuild uses the SDK's preinstalled
-  // Microsoft.NETCore.App.Host.win-x64 from <dotnetRoot>/packs/ without adding it to
-  // project.assets.json downloadDependencies. Discover it from local SDK packs if absent.
+  // When building natively on the target OS/arch (e.g. win-x64 on Windows or linux-x64 on Linux),
+  // MSBuild uses the SDK's preinstalled Microsoft.NETCore.App.Host.<rid> from <dotnetRoot>/packs/
+  // without adding it to project.assets.json downloadDependencies. Discover it locally if absent.
   const hasHostInMap = Array.from(dotnetPackMap.values()).some(
     (entry) => entry.id.toLowerCase() === hostPackId,
   );
@@ -1002,7 +1046,7 @@ function collectDotnetAndNuGetPackages(opts, mitBody) {
         `Required self-contained .NET runtime pack '${coreRuntimePackId}' was not found. Publish self-contained (--self-contained true -r ${opts.rid}) before generating release notices.`,
       );
     }
-    if (!packByLowerId.has(desktopRuntimePackId)) {
+    if (opts.target === "windows" && !packByLowerId.has(desktopRuntimePackId)) {
       fail(
         `Required self-contained .NET Windows Desktop runtime pack '${desktopRuntimePackId}' was not found. Publish self-contained (--self-contained true -r ${opts.rid}) before generating release notices.`,
       );
@@ -1022,7 +1066,7 @@ function collectDotnetAndNuGetPackages(opts, mitBody) {
   return { nugetPackages, dotnetPacks };
 }
 
-function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks, rid }) {
+function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks, rid, target }) {
   const uniqueLicenses = [];
   const licenseHashToEntry = new Map();
   const uniqueNotices = [];
@@ -1079,14 +1123,23 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
     return [...new Set([...licRefs, ...noticeRefs])].join(", ");
   };
 
+  const isLinux = target === "linux";
   const lines = [];
   lines.push("# Third-Party Notices (Binary Release)");
   lines.push("");
-  lines.push(
-    "This file lists third-party components, licenses, and upstream copyright notices redistributed in MailChecker Windows release binaries (`MailChecker.exe` and `MailChecker-Standalone.exe`, target RID `" +
-      rid +
-      "`).",
-  );
+  if (isLinux) {
+    lines.push(
+      "This file lists third-party components, licenses, and upstream copyright notices redistributed in MailChecker Linux release packages (self-contained single-file `mailchecker` binary in `.tar.gz` and `.deb`, target RID `" +
+        rid +
+        "`).",
+    );
+  } else {
+    lines.push(
+      "This file lists third-party components, licenses, and upstream copyright notices redistributed in MailChecker Windows release binaries (`MailChecker.exe` and `MailChecker-Standalone.exe`, target RID `" +
+        rid +
+        "`).",
+    );
+  }
   lines.push("");
   lines.push(
     "Original MailChecker source code is licensed under the MIT License (see `LICENSE`). Third-party components retain their own licenses.",
@@ -1107,9 +1160,15 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
   // 2. Frontend npm packages
   lines.push("## 2. Bundled Frontend Packages (npm, direct and transitive)");
   lines.push("");
-  lines.push(
-    "The web settings interface (`src/MailChecker.Web/dist`) is embedded as a resource in both `MailChecker.exe` and `MailChecker-Standalone.exe`.",
-  );
+  if (isLinux) {
+    lines.push(
+      "The web settings interface (`src/MailChecker.Web/dist`) is embedded as a resource in the `mailchecker` binary.",
+    );
+  } else {
+    lines.push(
+      "The web settings interface (`src/MailChecker.Web/dist`) is embedded as a resource in both `MailChecker.exe` and `MailChecker-Standalone.exe`.",
+    );
+  }
   lines.push("");
   lines.push("| Package | Version | License | Full Text |");
   lines.push("| --- | --- | --- | --- |");
@@ -1121,12 +1180,20 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
   }
   lines.push("");
 
-  // 3. NuGet packages (including WebView2 SDK)
-  lines.push("## 3. Redistributed .NET NuGet Packages (direct and transitive, including WebView2 SDK)");
-  lines.push("");
-  lines.push(
-    "Bundled into both `MailChecker.exe` and `MailChecker-Standalone.exe`. Note that `Microsoft.Web.WebView2` (including `Microsoft.Web.WebView2.Core.dll`, `Microsoft.Web.WebView2.WinForms.dll`, and `WebView2Loader.dll`) is governed by the Microsoft Edge WebView2 SDK license terms reproduced verbatim below. The Microsoft Edge WebView2 Runtime itself is not bundled in either executable and is provided separately by Windows or installed by the user.",
-  );
+  // 3. NuGet packages
+  if (isLinux) {
+    lines.push("## 3. Redistributed .NET NuGet Packages (direct and transitive)");
+    lines.push("");
+    lines.push(
+      "Bundled into the self-contained `mailchecker` binary. Linux system libraries (GTK 3, WebKit2GTK, GLib/GIO, libsecret, OpenSSL, ICU, zlib, glibc) are dynamically loaded from the host operating system and are not bundled.",
+    );
+  } else {
+    lines.push("## 3. Redistributed .NET NuGet Packages (direct and transitive, including WebView2 SDK)");
+    lines.push("");
+    lines.push(
+      "Bundled into both `MailChecker.exe` and `MailChecker-Standalone.exe`. Note that `Microsoft.Web.WebView2` (including `Microsoft.Web.WebView2.Core.dll`, `Microsoft.Web.WebView2.WinForms.dll`, and `WebView2Loader.dll`) is governed by the Microsoft Edge WebView2 SDK license terms reproduced verbatim below. The Microsoft Edge WebView2 Runtime itself is not bundled in either executable and is provided separately by Windows or installed by the user.",
+    );
+  }
   lines.push("");
   lines.push("| Package | Version | License | Copyright / Authors | Full Text |");
   lines.push("| --- | --- | --- | --- | --- |");
@@ -1141,15 +1208,25 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
   // 4. .NET 10 host & runtime packs
   lines.push("## 4. .NET 10 Host and Runtime Packs");
   lines.push("");
-  lines.push(
-    "`MailChecker.exe` embeds the .NET 10 single-file apphost (`Microsoft.NETCore.App.Host." +
-      rid +
-      "`). `MailChecker-Standalone.exe` additionally bundles the self-contained .NET 10 runtime and Windows Desktop runtime packs (`Microsoft.NETCore.App.Runtime." +
-      rid +
-      "` and `Microsoft.WindowsDesktop.App.Runtime." +
-      rid +
-      "`).",
-  );
+  if (isLinux) {
+    lines.push(
+      "The self-contained `mailchecker` binary embeds the .NET 10 single-file apphost (`Microsoft.NETCore.App.Host." +
+        rid +
+        "`) and bundles the self-contained .NET 10 runtime pack (`Microsoft.NETCore.App.Runtime." +
+        rid +
+        "`).",
+    );
+  } else {
+    lines.push(
+      "`MailChecker.exe` embeds the .NET 10 single-file apphost (`Microsoft.NETCore.App.Host." +
+        rid +
+        "`). `MailChecker-Standalone.exe` additionally bundles the self-contained .NET 10 runtime and Windows Desktop runtime packs (`Microsoft.NETCore.App.Runtime." +
+        rid +
+        "` and `Microsoft.WindowsDesktop.App.Runtime." +
+        rid +
+        "`).",
+    );
+  }
   lines.push("");
   lines.push("| Pack | Version | License | Copyright / Authors | Full Text & Upstream Notices |");
   lines.push("| --- | --- | --- | --- | --- |");
@@ -1219,6 +1296,7 @@ function main() {
     nugetPackages,
     dotnetPacks,
     rid: opts.rid,
+    target: opts.target,
   });
 
   mkdirSync(dirname(opts.output), { recursive: true });

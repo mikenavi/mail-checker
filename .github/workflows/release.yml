@@ -7,15 +7,132 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build, Test, and Publish Windows x64 Release
+  validate:
+    name: Validate Version and Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.version.outputs.app_version }}
+      deb_version: ${{ steps.version.outputs.deb_version }}
+      release_tag: ${{ steps.version.outputs.release_tag }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+      source_date_epoch: ${{ steps.version.outputs.source_date_epoch }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate version and release tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+
+          node - <<'NODE'
+          const fs = require("node:fs");
+
+          const propsXml = fs.readFileSync("Directory.Build.props", "utf8");
+          const versionMatch = propsXml.match(/<Version>([^<]+)<\/Version>/);
+          const infoVersionMatch = propsXml.match(/<InformationalVersion>([^<]+)<\/InformationalVersion>/);
+          if (!versionMatch || !infoVersionMatch) {
+            throw new Error("Directory.Build.props must define <Version> and <InformationalVersion>.");
+          }
+
+          const projectVersion = versionMatch[1].trim();
+          const infoVersion = infoVersionMatch[1].trim();
+          const webPkg = JSON.parse(fs.readFileSync("src/MailChecker.Web/package.json", "utf8"));
+          const webVersion = String(webPkg.version || "").trim();
+
+          if (projectVersion !== infoVersion) {
+            throw new Error(
+              `Version mismatch in Directory.Build.props: Version='${projectVersion}', InformationalVersion='${infoVersion}'.`,
+            );
+          }
+          if (projectVersion !== webVersion) {
+            throw new Error(
+              `Version mismatch between Directory.Build.props ('${projectVersion}') and src/MailChecker.Web/package.json ('${webVersion}').`,
+            );
+          }
+
+          const semverRe = /^(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?$/;
+          const projParsed = projectVersion.match(semverRe);
+          if (!projParsed) {
+            throw new Error(`Invalid project version '${projectVersion}'. Expected X.Y.Z or X.Y.Z-prerelease.`);
+          }
+
+          let releaseTag = "";
+          let isPrerelease = "false";
+          let effectiveVersion = projectVersion;
+
+          const eventName = process.env.GITHUB_EVENT_NAME || "";
+          const ref = process.env.GITHUB_REF || "";
+          const refName = process.env.GITHUB_REF_NAME || "";
+
+          if (eventName === "push" && ref.startsWith("refs/tags/v")) {
+            releaseTag = refName;
+            const tagMatch = releaseTag.match(/^v(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?$/);
+            if (!tagMatch) {
+              throw new Error(
+                `Release tag '${releaseTag}' must match semantic version format vX.Y.Z or vX.Y.Z-prerelease.`,
+              );
+            }
+
+            const tagVersion = releaseTag.slice(1);
+            const tagBaseVersion = tagMatch[1];
+            if (tagMatch[2]) {
+              isPrerelease = "true";
+              if (projectVersion !== tagVersion && projectVersion !== tagBaseVersion) {
+                throw new Error(
+                  `Prerelease tag '${releaseTag}' does not match project version '${projectVersion}'.`,
+                );
+              }
+              effectiveVersion = tagVersion;
+            } else if (projectVersion !== tagVersion) {
+              throw new Error(
+                `Release tag '${releaseTag}' does not match Directory.Build.props Version '${projectVersion}'.`,
+              );
+            }
+          }
+
+          const effParsed = effectiveVersion.match(semverRe);
+          let debVersion = effParsed[1];
+          if (effParsed[2]) {
+            debVersion += "~" + effParsed[2].replace(/-/g, ".");
+          }
+
+          const sourceDateEpoch = process.env.SOURCE_DATE_EPOCH || "";
+          if (!/^\d+$/.test(sourceDateEpoch)) {
+            throw new Error(`Invalid SOURCE_DATE_EPOCH: '${sourceDateEpoch}'.`);
+          }
+
+          const out = [
+            `app_version=${effectiveVersion}`,
+            `deb_version=${debVersion}`,
+            `release_tag=${releaseTag}`,
+            `is_prerelease=${isPrerelease}`,
+            `source_date_epoch=${sourceDateEpoch}`,
+          ].join("\n") + "\n";
+
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, out, "utf8");
+          console.log(
+            `Validated version: ${effectiveVersion} (deb: ${debVersion}, tag: '${releaseTag}', prerelease: ${isPrerelease}, epoch: ${sourceDateEpoch})`,
+          );
+          NODE
+
+  build-windows:
+    name: Build, Test, and Smoke-Check Windows x64
+    needs: validate
     runs-on: windows-latest
     defaults:
       run:
@@ -26,58 +143,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-
-      - name: Validate version and release tag
-        id: version
-        run: |
-          Set-StrictMode -Version Latest
-          $ErrorActionPreference = 'Stop'
-
-          $versionMatch = @(Select-Xml -Path 'Directory.Build.props' -XPath '/Project/PropertyGroup/Version')
-          $infoVersionMatch = @(Select-Xml -Path 'Directory.Build.props' -XPath '/Project/PropertyGroup/InformationalVersion')
-          if ($versionMatch.Count -eq 0 -or $infoVersionMatch.Count -eq 0) {
-            throw 'Directory.Build.props must define <Version> and <InformationalVersion>.'
-          }
-
-          $projectVersion = $versionMatch[0].Node.InnerText.Trim()
-          $infoVersion = $infoVersionMatch[0].Node.InnerText.Trim()
-          $webPkg = Get-Content -LiteralPath 'src/MailChecker.Web/package.json' -Raw | ConvertFrom-Json
-          $webVersion = [string]$webPkg.version
-          $webVersion = $webVersion.Trim()
-
-          if ($projectVersion -ne $infoVersion) {
-            throw "Version mismatch in Directory.Build.props: Version='$projectVersion', InformationalVersion='$infoVersion'."
-          }
-          if ($projectVersion -ne $webVersion) {
-            throw "Version mismatch between Directory.Build.props ('$projectVersion') and src/MailChecker.Web/package.json ('$webVersion')."
-          }
-
-          $releaseTag = ''
-          $isPrerelease = 'false'
-
-          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -like 'refs/tags/v*') {
-            $releaseTag = $env:GITHUB_REF_NAME
-            if ($releaseTag -notmatch '^v(\d+\.\d+\.\d+)(-[0-9A-Za-z.-]+)?$') {
-              throw "Release tag '$releaseTag' must match semantic version format vX.Y.Z or vX.Y.Z-prerelease."
-            }
-
-            $tagVersion = $releaseTag.Substring(1)
-            $tagBaseVersion = $Matches[1]
-            if ($Matches.ContainsKey(2) -and -not [string]::IsNullOrEmpty($Matches[2])) {
-              $isPrerelease = 'true'
-              if ($projectVersion -ne $tagVersion -and $projectVersion -ne $tagBaseVersion) {
-                throw "Prerelease tag '$releaseTag' does not match project version '$projectVersion'."
-              }
-            }
-            elseif ($projectVersion -ne $tagVersion) {
-              throw "Release tag '$releaseTag' does not match Directory.Build.props Version '$projectVersion'."
-            }
-          }
-
-          Write-Output "app_version=$projectVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Output "release_tag=$releaseTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Output "is_prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Validated version: $projectVersion (tag: '$releaseTag', prerelease: $isPrerelease)"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -133,7 +198,7 @@ jobs:
 
           $fdDir = 'publish/framework-dependent'
           $scDir = 'publish/self-contained'
-          $releaseDir = 'publish/release'
+          $releaseDir = 'publish/windows-release'
 
           foreach ($dir in @($fdDir, $scDir, $releaseDir)) {
             if (Test-Path -LiteralPath $dir) {
@@ -191,18 +256,20 @@ jobs:
 
       - name: Smoke-test binaries and verify Standalone runs under alternate filenames
         env:
-          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          APP_VERSION: ${{ needs.validate.outputs.app_version }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
+
+          $expectedPrefix = ($env:APP_VERSION -split '-')[0]
 
           function Invoke-ExeExitSmokeTest {
             param([Parameter(Mandatory = $true)][string]$ExePath)
 
             $resolved = (Resolve-Path -LiteralPath $ExePath).ProviderPath
             $ver = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($resolved)
-            if ([string]::IsNullOrWhiteSpace($ver.ProductVersion) -or -not $ver.ProductVersion.StartsWith($env:APP_VERSION)) {
-              throw "Unexpected ProductVersion '$($ver.ProductVersion)' on $resolved (expected prefix '$($env:APP_VERSION)')."
+            if ([string]::IsNullOrWhiteSpace($ver.ProductVersion) -or -not $ver.ProductVersion.StartsWith($expectedPrefix)) {
+              throw "Unexpected ProductVersion '$($ver.ProductVersion)' on $resolved (expected prefix '$expectedPrefix')."
             }
 
             $psi = New-Object System.Diagnostics.ProcessStartInfo
@@ -230,114 +297,256 @@ jobs:
             }
           }
 
-          Invoke-ExeExitSmokeTest -ExePath 'publish/release/MailChecker.exe'
-          Invoke-ExeExitSmokeTest -ExePath 'publish/release/MailChecker-Standalone.exe'
+          Invoke-ExeExitSmokeTest -ExePath 'publish/windows-release/MailChecker.exe'
+          Invoke-ExeExitSmokeTest -ExePath 'publish/windows-release/MailChecker-Standalone.exe'
 
           $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ('mailchecker-rename-check-' + [Guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
           try {
             $altStandalone = Join-Path $tempDir 'MailChecker-AltName.exe'
-            Copy-Item -LiteralPath 'publish/release/MailChecker-Standalone.exe' -Destination $altStandalone
+            Copy-Item -LiteralPath 'publish/windows-release/MailChecker-Standalone.exe' -Destination $altStandalone
             Invoke-ExeExitSmokeTest -ExePath $altStandalone
           }
           finally {
             Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Generate THIRD_PARTY_NOTICES.md from restored packages
+      - name: Generate THIRD_PARTY_NOTICES.md from restored Windows packages
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
 
           node scripts/generate-third-party-notices.mjs `
-            --output publish/release/THIRD_PARTY_NOTICES.md `
+            --output publish/windows-release/THIRD_PARTY_NOTICES.md `
             --rid win-x64
           if ($LASTEXITCODE -ne 0) {
             throw "scripts/generate-third-party-notices.mjs failed with exit code $LASTEXITCODE"
           }
 
-          $noticesInfo = Get-Item -LiteralPath 'publish/release/THIRD_PARTY_NOTICES.md'
+          $noticesInfo = Get-Item -LiteralPath 'publish/windows-release/THIRD_PARTY_NOTICES.md'
           if ($noticesInfo.Length -lt 10000) {
             throw "Generated THIRD_PARTY_NOTICES.md is unexpectedly small ($($noticesInfo.Length) bytes)."
           }
           Write-Host ("Generated THIRD_PARTY_NOTICES.md ({0:N1} KB)" -f ($noticesInfo.Length / 1KB))
 
-      - name: Stage LICENSE, generate SHA256SUMS, and verify release bundle
+      - name: Upload Windows release assets for final bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-win-x64
+          path: |
+            publish/windows-release/MailChecker.exe
+            publish/windows-release/MailChecker-Standalone.exe
+            publish/windows-release/THIRD_PARTY_NOTICES.md
+          if-no-files-found: error
+          retention-days: 1
+
+  build-linux:
+    name: Build, Test, and Package Linux x64 (.tar.gz + .deb)
+    needs: validate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/MailChecker.Web/package-lock.json
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install and build Web frontend
         run: |
-          Set-StrictMode -Version Latest
-          $ErrorActionPreference = 'Stop'
+          set -euo pipefail
 
-          $releaseDir = 'publish/release'
-          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $releaseDir 'LICENSE') -Force
+          pushd src/MailChecker.Web >/dev/null
+          npm ci
+          npm run typecheck
+          npm run build
+          popd >/dev/null
 
-          $hashedAssets = @(
-            'MailChecker.exe',
-            'MailChecker-Standalone.exe',
-            'LICENSE',
-            'THIRD_PARTY_NOTICES.md'
+          test -f src/MailChecker.Web/dist/index.html
+          test -f src/MailChecker.Web/obj/bundled-npm-packages.json
+
+      - name: Run .NET 10 tests on Linux (mandatory before package)
+        run: |
+          set -euo pipefail
+          dotnet test MailChecker.sln -c Release --verbosity normal
+
+      - name: Package reproducible Linux x64 .tar.gz and Debian/Ubuntu amd64 .deb
+        env:
+          APP_VERSION: ${{ needs.validate.outputs.app_version }}
+          DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
+          SOURCE_DATE_EPOCH: ${{ needs.validate.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+
+          ./scripts/linux-package.sh \
+            --skip-web \
+            --version "${APP_VERSION}" \
+            --source-date-epoch "${SOURCE_DATE_EPOCH}" \
+            --output-dir publish/linux-release
+
+          TAR_PATH="publish/linux-release/mailchecker-${APP_VERSION}-linux-x64.tar.gz"
+          DEB_PATH="publish/linux-release/mailchecker_${DEB_VERSION}_amd64.deb"
+
+          echo "--- .deb package metadata ---"
+          dpkg-deb --info "${DEB_PATH}"
+          echo "--- .deb package contents ---"
+          dpkg-deb --contents "${DEB_PATH}"
+          echo "--- .tar.gz archive contents ---"
+          tar --numeric-owner -tvzf "${TAR_PATH}"
+
+      - name: Upload Linux release assets for final bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-linux-x64
+          path: |
+            publish/linux-release/mailchecker-*.tar.gz
+            publish/linux-release/mailchecker_*.deb
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Assemble Combined Release Bundle and Publish
+    needs: [validate, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download Windows release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets-win-x64
+          path: publish/release
+
+      - name: Download Linux release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets-linux-x64
+          path: publish/release
+
+      - name: Stage LICENSE, generate combined SHA256SUMS, and verify release bundle
+        env:
+          APP_VERSION: ${{ needs.validate.outputs.app_version }}
+          DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
+        run: |
+          set -euo pipefail
+
+          RELEASE_DIR="publish/release"
+          TAR_NAME="mailchecker-${APP_VERSION}-linux-x64.tar.gz"
+          DEB_NAME="mailchecker_${DEB_VERSION}_amd64.deb"
+
+          cp LICENSE "${RELEASE_DIR}/LICENSE"
+
+          HASHED_ASSETS=(
+            "MailChecker.exe"
+            "MailChecker-Standalone.exe"
+            "${TAR_NAME}"
+            "${DEB_NAME}"
+            "LICENSE"
+            "THIRD_PARTY_NOTICES.md"
           )
 
-          $checksumLines = New-Object System.Collections.Generic.List[string]
-          foreach ($asset in $hashedAssets) {
-            $fullPath = Join-Path $releaseDir $asset
-            if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
-              throw "Missing release asset before checksum generation: $fullPath"
-            }
-            $hash = (Get-FileHash -LiteralPath $fullPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            $checksumLines.Add("$hash  $asset")
-          }
+          for asset in "${HASHED_ASSETS[@]}"; do
+            if [[ ! -s "${RELEASE_DIR}/${asset}" ]]; then
+              echo "Missing or empty release asset before checksum generation: ${RELEASE_DIR}/${asset}" >&2
+              exit 1
+            fi
+          done
 
-          $shaPath = Join-Path $releaseDir 'SHA256SUMS'
-          $shaContent = ($checksumLines -join "`n") + "`n"
-          [System.IO.File]::WriteAllText($shaPath, $shaContent, [System.Text.UTF8Encoding]::new($false))
+          (
+            cd "${RELEASE_DIR}"
+            sha256sum "${HASHED_ASSETS[@]}" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
 
-          # Independently verify every entry in SHA256SUMS
-          $verifiedLines = (Get-Content -LiteralPath $shaPath -Raw).TrimEnd("`n").Split("`n")
-          if ($verifiedLines.Count -ne $hashedAssets.Count) {
-            throw "SHA256SUMS line count mismatch: expected $($hashedAssets.Count), got $($verifiedLines.Count)."
-          }
-          foreach ($line in $verifiedLines) {
-            if ($line -notmatch '^([0-9a-f]{64})  (.+)$') {
-              throw "Invalid SHA256SUMS line format: $line"
-            }
-            $expectedHash = $Matches[1]
-            $fileName = $Matches[2]
-            $actualHash = (Get-FileHash -LiteralPath (Join-Path $releaseDir $fileName) -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actualHash -ne $expectedHash) {
-              throw "Checksum mismatch for ${fileName}: expected $expectedHash, got $actualHash."
-            }
-          }
+          LINE_COUNT="$(wc -l < "${RELEASE_DIR}/SHA256SUMS")"
+          if [[ "${LINE_COUNT}" -ne "${#HASHED_ASSETS[@]}" ]]; then
+            echo "SHA256SUMS line count mismatch: expected ${#HASHED_ASSETS[@]}, got ${LINE_COUNT}." >&2
+            exit 1
+          fi
 
-          $expectedAll = @('LICENSE', 'MailChecker-Standalone.exe', 'MailChecker.exe', 'SHA256SUMS', 'THIRD_PARTY_NOTICES.md')
-          $actualAll = @(Get-ChildItem -LiteralPath $releaseDir -File | Sort-Object Name | ForEach-Object { $_.Name })
-          if (Compare-Object $actualAll $expectedAll) {
-            throw "Unexpected files in ${releaseDir}: $($actualAll -join ', ')"
-          }
+          while IFS= read -r line; do
+            if [[ ! "${line}" =~ ^[0-9a-f]{64}\ \ .+$ ]]; then
+              echo "Invalid SHA256SUMS line format: ${line}" >&2
+              exit 1
+            fi
+          done < "${RELEASE_DIR}/SHA256SUMS"
 
-          Write-Host 'Verified SHA256SUMS:'
-          Write-Host $shaContent
+          EXPECTED_ALL="$(printf '%s\n' \
+            "LICENSE" \
+            "MailChecker-Standalone.exe" \
+            "MailChecker.exe" \
+            "SHA256SUMS" \
+            "THIRD_PARTY_NOTICES.md" \
+            "${TAR_NAME}" \
+            "${DEB_NAME}" \
+            | LC_ALL=C sort)"
+          ACTUAL_ALL="$(find "${RELEASE_DIR}" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)"
+          if [[ "${ACTUAL_ALL}" != "${EXPECTED_ALL}" ]]; then
+            echo "Unexpected file set in ${RELEASE_DIR}:" >&2
+            diff -u <(printf '%s\n' "${EXPECTED_ALL}") <(printf '%s\n' "${ACTUAL_ALL}") || true
+            exit 1
+          fi
+
+          echo "Verified combined SHA256SUMS:"
+          cat "${RELEASE_DIR}/SHA256SUMS"
 
       - name: Create GitHub Release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
-          IS_PRERELEASE: ${{ steps.version.outputs.is_prerelease }}
+          APP_VERSION: ${{ needs.validate.outputs.app_version }}
+          DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
+          RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
+          IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
         run: |
-          Set-StrictMode -Version Latest
-          $ErrorActionPreference = 'Stop'
+          set -euo pipefail
 
-          $notes = @'
-          ## Release Assets (Windows x64)
+          TAR_NAME="mailchecker-${APP_VERSION}-linux-x64.tar.gz"
+          DEB_NAME="mailchecker_${DEB_VERSION}_amd64.deb"
+          NOTES_PATH="publish/release-notes.md"
 
+          cat > "${NOTES_PATH}" <<'EOF'
+          ## Release Assets
+
+          ### Windows x64
           - **`MailChecker.exe`** — compact single-file build (*framework-dependent*); requires **.NET 10 Desktop Runtime (x64)** to be installed.
           - **`MailChecker-Standalone.exe`** — standalone single-file build (*self-contained*); bundles .NET 10 and does not require a separate .NET installation.
-          - **`SHA256SUMS`** — SHA-256 checksums for the release files.
-          - **`THIRD_PARTY_NOTICES.md`** — licenses and copyright notices for all third-party components (npm, NuGet, WebView2 SDK, and .NET 10).
+
+          ### Linux x64
+          - **`__DEB_NAME__`** — Debian / Ubuntu (`amd64`) package with self-contained .NET 10 single-file binary (`/usr/bin/mailchecker`), desktop entry, Freedesktop hicolor icons, and declared runtime dependencies.
+          - **`__TAR_NAME__`** — portable self-contained Linux x64 archive with `mailchecker`, optional `./install-user.sh` desktop integration helper, desktop entry template, icons, `README.txt`, `LICENSE`, and Linux `THIRD_PARTY_NOTICES.md`.
+
+          ### Checksums and Legal Notices
+          - **`SHA256SUMS`** — combined SHA-256 checksums for all Windows, Linux, and legal release files.
+          - **`THIRD_PARTY_NOTICES.md`** — full third-party licenses and notices for the Windows binaries (npm, NuGet, WebView2 SDK, and .NET 10). Both Linux packages bundle their own Linux-specific `THIRD_PARTY_NOTICES.md` and `LICENSE` inside the archive/package.
           - **`LICENSE`** — Mail Checker license (MIT).
 
           ## Installation and Running
 
+          ### Windows 10/11
           - Both executables are portable and filename-independent: **`MailChecker-Standalone.exe`** can be run directly under its own filename (or renamed/installed as `%LocalAppData%\Programs\MailChecker\MailChecker.exe`).
           - When installing from the repository, the install script supports both variants:
             ```powershell
@@ -345,43 +554,76 @@ jobs:
             ```
           - Settings and logs are stored separately in `%LocalAppData%\MailChecker`; app passwords are stored only in Windows Credential Manager (`MailChecker:mailbox:*`).
 
-          ## Important Notes
+          ### Linux (Debian / Ubuntu and Portable x64)
+          - **Debian / Ubuntu (`amd64`):**
+            ```bash
+            sudo apt install ./__DEB_NAME__
+            ```
+            Then launch **Mail Checker** from the application menu or run `mailchecker`.
+          - **Portable `.tar.gz` (other x64 distributions):**
+            ```bash
+            tar -xzf __TAR_NAME__
+            cd mailchecker-__APP_VERSION__-linux-x64
+            ./mailchecker
+            # Optional user-level desktop menu and icon integration (~/.local):
+            ./install-user.sh
+            ```
+          - Linux runtime libraries (installed automatically by `apt` for `.deb`, or install manually for `.tar.gz`): GTK 3 (`libgtk-3-0t64` / `libgtk-3-0`), WebKit2GTK 4.1 or 4.0 (`libwebkit2gtk-4.1-0`), `libsecret-1-0` with a Freedesktop Secret Service daemon (such as GNOME Keyring or KWallet), and `xdg-utils`.
+          - Settings and logs are stored in XDG directories (`~/.config/mailchecker` and `~/.local/state/mailchecker`); app passwords are stored only in Freedesktop Secret Service with no plaintext fallback.
 
-          - **Microsoft Edge WebView2 Runtime**: not bundled in either executable (only `WebView2Loader.dll` is embedded). Preinstalled on Windows 11 and most Windows 10 systems; if missing, background mail checking and the system tray continue working, and the settings window displays a link to the official Runtime download.
-          - **Unsigned executables**: the binaries are not digitally signed (Authenticode), so Windows SmartScreen may show a warning on first launch. Verify the checksum before running:
+          ## Verifying Checksums
+
+          - **Windows (PowerShell):**
             ```powershell
             Get-FileHash .\MailChecker-Standalone.exe -Algorithm SHA256
             ```
-          '@
+          - **Linux:**
+            ```bash
+            sha256sum -c --ignore-missing SHA256SUMS
+            ```
 
-          $notesPath = 'publish/release-notes.md'
-          [System.IO.File]::WriteAllText($notesPath, $notes + "`n", [System.Text.UTF8Encoding]::new($false))
+          ## Important Notes
 
-          $ghArgs = @(
-            'release', 'create', $env:RELEASE_TAG,
-            'publish/release/MailChecker.exe',
-            'publish/release/MailChecker-Standalone.exe',
-            'publish/release/SHA256SUMS',
-            'publish/release/THIRD_PARTY_NOTICES.md',
-            'publish/release/LICENSE',
-            '--verify-tag',
-            '--title', "MailChecker $($env:RELEASE_TAG)",
-            '--notes-file', $notesPath
+          - **Windows — Microsoft Edge WebView2 Runtime**: not bundled in either Windows executable (only `WebView2Loader.dll` is embedded). Preinstalled on Windows 11 and most Windows 10 systems; if missing, background mail checking and the system tray continue working, and the settings window displays a link to the official Runtime download.
+          - **Windows — Unsigned executables**: the Windows binaries are not digitally signed (Authenticode), so Windows SmartScreen may show a warning on first launch. Verify the checksum before running.
+          - **Linux — System tray**: supports StatusNotifierItem / DBusMenu (KDE Plasma, XFCE, Waybar, GNOME with AppIndicator extension) and X11 `GtkStatusIcon` fallback; on sessions without a system tray (such as stock GNOME without AppIndicator), Mail Checker opens in windowed mode with an in-window **Quit** button.
+          EOF
+
+          node - "${NOTES_PATH}" "${APP_VERSION}" "${TAR_NAME}" "${DEB_NAME}" <<'NODE'
+          const fs = require("node:fs");
+          const [filePath, appVersion, tarName, debName] = process.argv.slice(2);
+          const content = fs
+            .readFileSync(filePath, "utf8")
+            .replaceAll("__APP_VERSION__", appVersion)
+            .replaceAll("__TAR_NAME__", tarName)
+            .replaceAll("__DEB_NAME__", debName);
+          fs.writeFileSync(filePath, content, "utf8");
+          NODE
+
+          GH_ARGS=(
+            release create "${RELEASE_TAG}"
+            "publish/release/MailChecker.exe"
+            "publish/release/MailChecker-Standalone.exe"
+            "publish/release/${TAR_NAME}"
+            "publish/release/${DEB_NAME}"
+            "publish/release/SHA256SUMS"
+            "publish/release/THIRD_PARTY_NOTICES.md"
+            "publish/release/LICENSE"
+            --verify-tag
+            --title "MailChecker ${RELEASE_TAG}"
+            --notes-file "${NOTES_PATH}"
           )
-          if ($env:IS_PRERELEASE -eq 'true') {
-            $ghArgs += '--prerelease'
-          }
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            GH_ARGS+=(--prerelease)
+          fi
 
-          & gh @ghArgs
-          if ($LASTEXITCODE -ne 0) {
-            throw "gh release create failed with exit code $LASTEXITCODE"
-          }
+          gh "${GH_ARGS[@]}"
 
-      - name: Upload release bundle artifact (manual dry-run only)
+      - name: Upload combined release bundle artifact (manual dry-run only)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: mailchecker-win-x64-dry-run
+          name: mailchecker-release-dry-run
           path: publish/release/*
           if-no-files-found: error
           retention-days: 7

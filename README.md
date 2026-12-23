@@ -4,23 +4,25 @@
 
 Mail Checker monitors multiple IMAP accounts from the Windows or Linux system tray. It works with **Gmail**, **Yandex Mail**, **Mail.ru**, **Rambler**, and custom IMAP servers. Sign in with an app password and check mail even when your browser is closed.
 
-> **Linux users:** See the [Linux guide](docs/LINUX.md) for build instructions, dependencies, and desktop compatibility.
+> **Linux users:** Prebuilt `.deb` (Debian/Ubuntu `amd64`) and portable `.tar.gz` (`linux-x64`) packages are published on [**GitHub Releases**](https://github.com/mikenavi/mail-checker/releases/latest). See the [Linux guide](docs/LINUX.md) for installation, runtime dependencies, packaging, and desktop compatibility.
 
-## Download and Installation (Windows 10/11)
+## Download and Installation (Windows 10/11 and Linux x64)
 
-Prebuilt binaries are published automatically on [**GitHub Releases**](https://github.com/mikenavi/mail-checker/releases/latest) via GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) on `v*` tags.
+Prebuilt Windows and Linux binaries are published automatically on [**GitHub Releases**](https://github.com/mikenavi/mail-checker/releases/latest) via GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) on `v*` tags.
 
 ### What's Included in a Release
 
 | File | Description |
 | --- | --- |
-| `MailChecker.exe` | Compact single-file build (**framework-dependent**, `win-x64`). Requires **.NET 10 Desktop Runtime (x64)** to be installed. |
-| `MailChecker-Standalone.exe` | Standalone single-file build (**self-contained**, `win-x64`). Bundles the .NET 10 runtime and **does not require** installing .NET. |
-| `SHA256SUMS` | SHA-256 checksums for the release files. |
-| `THIRD_PARTY_NOTICES.md` | Full licenses and copyright notices for all redistributed third-party packages (npm, NuGet, WebView2 SDK, and .NET 10). |
+| `MailChecker.exe` | Windows compact single-file build (**framework-dependent**, `win-x64`). Requires **.NET 10 Desktop Runtime (x64)** to be installed. |
+| `MailChecker-Standalone.exe` | Windows standalone single-file build (**self-contained**, `win-x64`). Bundles the .NET 10 runtime and **does not require** installing .NET. |
+| `mailchecker_<version>_amd64.deb` | Debian / Ubuntu (`amd64`) package with a self-contained .NET 10 single-file `/usr/bin/mailchecker` binary, desktop entry, Freedesktop hicolor icons, legal notices, and declared runtime dependencies. |
+| `mailchecker-<version>-linux-x64.tar.gz` | Portable Linux x64 archive with a self-contained .NET 10 single-file `mailchecker` binary, optional `./install-user.sh` desktop integration script, desktop entry template, icons, `README.txt`, `LICENSE`, and Linux `THIRD_PARTY_NOTICES.md`. |
+| `SHA256SUMS` | Combined SHA-256 checksums for all Windows, Linux, and legal release files. |
+| `THIRD_PARTY_NOTICES.md` | Full licenses and copyright notices for the Windows binaries (npm, NuGet, WebView2 SDK, and .NET 10). Each Linux package includes its own Linux-specific `THIRD_PARTY_NOTICES.md` and `LICENSE`. |
 | `LICENSE` | Mail Checker license (MIT). |
 
-### Installation and Running
+### Installation and Running (Windows 10/11)
 
 Both executables are portable single-file builds. **`MailChecker-Standalone.exe` works out of the box under its own filename** (the .NET single-file bundle, embedded UI assets, single-instance mutex, `--exit`, and autostart do not depend on the EXE filename) — you can run it directly as `MailChecker-Standalone.exe` or install/rename it to `MailChecker.exe`.
 
@@ -39,15 +41,36 @@ Both executables are portable single-file builds. **`MailChecker-Standalone.exe`
    ```
    The script gracefully stops any running instance (including `MailChecker-Standalone.exe`) via `--exit`, copies the file to `%LocalAppData%\Programs\MailChecker\MailChecker.exe`, and updates an already enabled autostart entry.
 
+### Installation and Running (Linux x64)
+
+- **Debian / Ubuntu (`amd64` `.deb` package):**
+  ```bash
+  sudo apt install ./mailchecker_1.2.0_amd64.deb
+  ```
+  `apt` automatically installs the required desktop runtime libraries (GTK 3, WebKit2GTK 4.1 or 4.0, `libsecret-1-0`, OpenSSL, CA certificates, and `xdg-utils`). Launch **Mail Checker** from your application menu or run `mailchecker`.
+- **Portable archive (`.tar.gz`, any x64 Linux distribution):**
+  ```bash
+  tar -xzf mailchecker-1.2.0-linux-x64.tar.gz
+  cd mailchecker-1.2.0-linux-x64
+  ./mailchecker
+  ```
+  To add an application menu entry, Freedesktop icons, and `~/.local/bin/mailchecker` symlink for the current user, run `./install-user.sh` (or `./install-user.sh --uninstall` to remove it later without touching settings or passwords).
+- Settings and logs are stored in XDG paths (`~/.config/mailchecker` and `~/.local/state/mailchecker`), and app passwords are stored only in Freedesktop Secret Service (`libsecret-1`, such as GNOME Keyring or KWallet) with no plaintext fallback. See [docs/LINUX.md](docs/LINUX.md) for distribution package names and desktop tray behavior.
+
 ### Verifying Checksums (`SHA256SUMS`)
 
-Before running, verify the integrity of the downloaded file in PowerShell and compare the hash with the matching line in `SHA256SUMS`:
+Before running, verify the integrity of the downloaded file against `SHA256SUMS`:
 
-```powershell
-Get-FileHash .\MailChecker-Standalone.exe -Algorithm SHA256
-# or for the compact build:
-Get-FileHash .\MailChecker.exe -Algorithm SHA256
-```
+- **Windows (PowerShell):**
+  ```powershell
+  Get-FileHash .\MailChecker-Standalone.exe -Algorithm SHA256
+  # or for the compact build:
+  Get-FileHash .\MailChecker.exe -Algorithm SHA256
+  ```
+- **Linux:**
+  ```bash
+  sha256sum -c --ignore-missing SHA256SUMS
+  ```
 
 ### Microsoft Edge WebView2 Runtime
 
@@ -103,15 +126,17 @@ Release `MailChecker.exe` and `MailChecker-Standalone.exe` binaries are **not di
 
 ```text
 .github/
-  workflows/release.yml                 # GitHub Actions: build, test, and publish releases on v* tags
+  workflows/release.yml                 # GitHub Actions: build, test, package, and publish Windows + Linux releases on v* tags
 MailChecker.sln
 Directory.Build.props                   # Shared build settings and explicit version 1.2.0
 scripts/
-  generate-third-party-notices.mjs      # Generates release THIRD_PARTY_NOTICES.md from restored packages
+  export-linux-icons.mjs                # Exports deterministic Freedesktop hicolor SVG + PNG icons from checked-in assets
+  generate-third-party-notices.mjs      # Generates release THIRD_PARTY_NOTICES.md from restored Windows or Linux packages
   install.ps1                           # Installs/updates single EXE in %LocalAppData%\Programs\MailChecker
   linux-build.sh                        # Reproducible build, dependency check, and run script for Linux x64
+  linux-package.sh                      # Reproducible Linux x64 portable .tar.gz and Debian/Ubuntu amd64 .deb packager
 docs/
-  LINUX.md                              # Dependencies, build steps, tray behavior, and Linux port limitations
+  LINUX.md                              # Prebuilt Linux packages, dependencies, build/packaging steps, tray behavior, and limitations
 src/
   MailChecker.Core/                     # Cross-platform core logic (net10.0)
     Imap/                               # MailKit IMAP TLS/IDLE client and worker coordinator
@@ -196,7 +221,7 @@ dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 
 node scripts/generate-third-party-notices.mjs --output publish/release/THIRD_PARTY_NOTICES.md --rid win-x64
 ```
 
-*(In GitHub Actions, pushing a `v*` tag such as `v1.2.0` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which automatically runs `npm ci` + Web build, mandatory `.NET 10` tests, both publish steps, smoke tests for `MailChecker.exe --exit` and `MailChecker-Standalone.exe --exit`, generation of `THIRD_PARTY_NOTICES.md` and `SHA256SUMS`, and attaches `MailChecker.exe`, `MailChecker-Standalone.exe`, `SHA256SUMS`, `THIRD_PARTY_NOTICES.md`, and `LICENSE` to the GitHub Release.)*
+*(In GitHub Actions, pushing a `v*` tag such as `v1.2.0` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which automatically validates the version/tag, builds the Web frontend and runs mandatory `.NET 10` tests on both Windows and Linux, publishes and smoke-tests `MailChecker.exe` and `MailChecker-Standalone.exe`, builds and verifies `mailchecker-<version>-linux-x64.tar.gz` and `mailchecker_<version>_amd64.deb` via `scripts/linux-package.sh`, generates `THIRD_PARTY_NOTICES.md` and combined `SHA256SUMS`, and publishes all release assets to GitHub Releases. Running the workflow manually via `workflow_dispatch` uploads the full combined release bundle as a dry-run artifact without creating a GitHub Release.)*
 
 ### 5. Installing and Updating on Windows (Current User)
 
@@ -227,15 +252,21 @@ How the script handles updates safely:
 3. The executable is replaced via a temporary file in `%LocalAppData%\Programs\MailChecker` with rollback on failure.
 4. If autostart in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` was already enabled, the path is updated to `%LocalAppData%\Programs\MailChecker\MailChecker.exe` with `--minimized`; a disabled autostart setting is never turned on.
 
-### 6. Building and Running on Linux (`linux-x64`)
+### 6. Building, Packaging, and Running on Linux (`linux-x64`)
 
-See [docs/LINUX.md](docs/LINUX.md) for system libraries, XDG paths, Secret Service setup, and tray behavior across Linux desktop environments.
+See [docs/LINUX.md](docs/LINUX.md) for prebuilt packages, system libraries, XDG paths, Secret Service setup, and tray behavior across Linux desktop environments.
 
 Dependency check and reproducible build:
 
 ```bash
 ./scripts/linux-build.sh --check-deps
 ./scripts/linux-build.sh
+```
+
+Build reproducible Linux release packages (`.tar.gz` portable archive and Debian/Ubuntu `amd64` `.deb` package, including notices, icons, desktop integration, and checksums; also runnable locally on WSL):
+
+```bash
+./scripts/linux-package.sh
 ```
 
 Run after building (or install for the current user in `~/.local/bin/mailchecker`):
@@ -285,7 +316,7 @@ Settings and logs may contain email addresses, mailbox names, webmail URLs, and 
 ## Third-Party Components
 
 - For source code: [copyright notices and UI component licenses](THIRD_PARTY_NOTICES.md).
-- For binary releases (`MailChecker.exe` and `MailChecker-Standalone.exe`): an expanded `THIRD_PARTY_NOTICES.md` is generated during the build (`scripts/generate-third-party-notices.mjs`) from locally restored packages and includes full licenses and notices for all redistributed npm, NuGet (including the Microsoft Edge WebView2 SDK and transitive packages), and .NET 10 (including the runtime `THIRD-PARTY-NOTICES.TXT`) dependencies.
+- For binary releases: an expanded `THIRD_PARTY_NOTICES.md` is generated during the build (`scripts/generate-third-party-notices.mjs`) from locally restored packages. The top-level release `THIRD_PARTY_NOTICES.md` covers the Windows binaries (`MailChecker.exe` and `MailChecker-Standalone.exe`, including npm, NuGet, Microsoft Edge WebView2 SDK, and .NET 10 runtime notices), while each Linux release package (`mailchecker-<version>-linux-x64.tar.gz` and `mailchecker_<version>_amd64.deb`) bundles its own Linux-specific `THIRD_PARTY_NOTICES.md` (npm, NuGet, and .NET 10 `linux-x64` runtime notices) and `LICENSE`.
 
 ## License
 

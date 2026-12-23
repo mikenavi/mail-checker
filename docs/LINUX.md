@@ -1,13 +1,82 @@
 # Mail Checker for Linux (GTK 3 + WebKitGTK)
 
-The Linux host (`src/MailChecker.Linux`) shares the `MailChecker.Core` business logic (.NET 10, MailKit IMAP TLS/IDLE), the `MailChecker.Web` settings interface (React + shadcn/ui, themes, EN/RU), and the `WebViewBridge` IPC bridge. The platform layer is isolated in `MailChecker.Linux` without changing the Windows build or Windows release workflow.
+The Linux host (`src/MailChecker.Linux`) shares the `MailChecker.Core` business logic (.NET 10, MailKit IMAP TLS/IDLE), the `MailChecker.Web` settings interface (React + shadcn/ui, themes, EN/RU), and the `WebViewBridge` IPC bridge. The platform layer is isolated in `MailChecker.Linux` without changing the Windows build or Windows release checks.
+
+## Prebuilt Releases (`linux-x64`)
+
+Prebuilt self-contained Linux x64 packages (bundling the .NET 10 runtime — no separate .NET installation required) are published on [**GitHub Releases**](https://github.com/mikenavi/mail-checker/releases/latest) alongside the Windows binaries:
+
+| File | Format | Best For |
+| --- | --- | --- |
+| `mailchecker_<version>_amd64.deb` | Debian / Ubuntu package (`amd64`, `xz`-compressed) | Debian 11/12/13, Ubuntu 20.04/22.04/24.04+, Linux Mint, Pop!_OS |
+| `mailchecker-<version>-linux-x64.tar.gz` | Portable self-contained archive (`linux-x64`) | Fedora, Arch Linux, openSUSE, or user-level portable installation on any x64 Linux distribution |
+
+### Verify Checksums (`SHA256SUMS`)
+
+Download `SHA256SUMS` from the same GitHub Release and verify your downloaded package before installing or running:
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+### Install the Debian / Ubuntu `.deb` Package (`amd64`)
+
+Use `apt` (recommended over raw `dpkg -i` so system runtime dependencies are resolved automatically):
+
+```bash
+sudo apt install ./mailchecker_1.2.0_amd64.deb
+```
+
+What the `.deb` package installs:
+
+- `/usr/bin/mailchecker` — self-contained single-file executable (`0755`)
+- `/usr/share/applications/mailchecker.desktop` — application menu entry
+- `/usr/share/icons/hicolor/{scalable,16x16..256x256}/apps/mailchecker.{svg,png}` — Freedesktop hicolor icons
+- `/usr/share/doc/mailchecker/{copyright,LICENSE,THIRD_PARTY_NOTICES.md,README.txt}` — legal notices and English usage guide
+
+Declared package dependencies handle both standard and `t64`-transitioned Debian/Ubuntu library names (`libgtk-3-0t64 | libgtk-3-0`, `libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37`, `libsecret-1-0`, `libssl3t64 | libssl3 | libssl1.1`, `ca-certificates`, `xdg-utils`, `hicolor-icon-theme`, `libc6 (>= 2.27)`, `libstdc++6`, `libgcc-s1 | libgcc1`, `zlib1g`) and recommend a D-Bus session bus and Secret Service provider (`gnome-keyring` / KWallet / KeePassXC).
+
+Updating and removing:
+
+```bash
+# Upgrade to a newer release:
+sudo apt install ./mailchecker_<new-version>_amd64.deb
+
+# Remove the package (user settings, logs, and keyring passwords remain intact):
+sudo apt remove mailchecker
+```
+
+### Run or Install the Portable `.tar.gz` Archive (`linux-x64`)
+
+Extract and run directly from any directory:
+
+```bash
+tar -xzf mailchecker-1.2.0-linux-x64.tar.gz
+cd mailchecker-1.2.0-linux-x64
+./mailchecker
+```
+
+The archive contains `mailchecker`, `install-user.sh`, `share/applications/mailchecker.desktop`, `share/icons/hicolor/...`, `README.txt`, `LICENSE`, and Linux `THIRD_PARTY_NOTICES.md`.
+
+For optional per-user desktop integration (`~/.local/share/mailchecker/app`, `~/.local/bin/mailchecker` symlink, application menu entry, and Freedesktop icons):
+
+```bash
+./install-user.sh
+```
+
+To remove the user installation later (preserving `~/.config/mailchecker`, `~/.local/state/mailchecker`, and keyring passwords):
+
+```bash
+./install-user.sh --uninstall
+```
 
 ## Dependencies
 
-### Build Requirements (`linux-x64`)
+### Build and Packaging Requirements (`linux-x64`)
 
 - **.NET 10 SDK** (`dotnet`)
-- **Node.js 22+** and `npm` (to build the `src/MailChecker.Web/dist` frontend, which is embedded into the assembly as an `EmbeddedResource`)
+- **Node.js 22+** and `npm` (to build the `src/MailChecker.Web/dist` frontend, export icons, and generate `THIRD_PARTY_NOTICES.md`)
+- For release packaging (`./scripts/linux-package.sh`): standard Linux/WSL tools `tar` (GNU tar), `gzip`, `dpkg-deb`, `ar`, `sha256sum`, and `md5sum`
 
 ### Linux Runtime Requirements
 
@@ -16,13 +85,18 @@ The application uses a minimal native stack via dynamic loading of system librar
 - **GTK 3** (`libgtk-3.so.0`, `libgdk-3.so.0`, `libgdk_pixbuf-2.0.so.0`, `libglib-2.0.so.0`, `libgobject-2.0.so.0`, `libgio-2.0.so.0`)
 - **WebKit2GTK** (`libwebkit2gtk-4.1.so.0`, with automatic fallback to `libwebkit2gtk-4.0.so.37` and the matching `libjavascriptcoregtk`)
 - **libsecret** (`libsecret-1.so.0`) and a running **Freedesktop Secret Service** daemon (for example, `gnome-keyring-daemon` or KWallet with the Secret Service API enabled)
+- **TLS / Globalization**: OpenSSL (`libssl3` / `libssl3t64` / `libssl1.1`), ICU (`libicu*`, pulled in by WebKit2GTK), `zlib1g`, and `ca-certificates`
 - **Browser URL launcher**: `xdg-open` (from `xdg-utils`) or `gio`
 - **Optional for notification sounds**: `canberra-gtk-play`, `pw-play`, `paplay`, or `aplay` (if none are installed, notifications continue working cleanly)
-- **Optional for framework-dependent .NET execution**: **.NET 10 Runtime** (or build with `--self-contained` to bundle the runtime)
+- **Optional for framework-dependent .NET execution**: **.NET 10 Runtime** (not needed for the self-contained `.deb`, `.tar.gz`, or `--self-contained` builds)
 
 Example commands for installing system packages (the build script itself does not install system packages):
 
-- **Debian / Ubuntu**:
+- **Debian 13 / Ubuntu 24.04+**:
+  ```bash
+  sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 libsecret-1-0 xdg-utils gnome-keyring
+  ```
+- **Debian 12 / Ubuntu 22.04**:
   ```bash
   sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 libsecret-1-0 xdg-utils gnome-keyring
   ```
@@ -57,7 +131,23 @@ Useful script options:
 - `./scripts/linux-build.sh --single-file` — publish with `-p:PublishSingleFile=true`.
 - `./scripts/linux-build.sh --skip-web` — skip rebuilding the frontend when `src/MailChecker.Web/dist/index.html` is already up to date.
 - `./scripts/linux-build.sh --run` — launch the built binary after publishing (pass application flags after `--`, for example `./scripts/linux-build.sh --skip-web --run -- --minimized`).
-- `./scripts/linux-build.sh --install-user` — install the published build into `~/.local/share/mailchecker/app`, create the `~/.local/bin/mailchecker` symlink, and create the desktop menu entry `~/.local/share/applications/mailchecker.desktop` (after gracefully stopping any running instance via `--exit`).
+- `./scripts/linux-build.sh --install-user` — install the published build into `~/.local/share/mailchecker/app`, create the `~/.local/bin/mailchecker` symlink, install Freedesktop hicolor icons (`mailchecker`), and create the desktop menu entry `~/.local/share/applications/mailchecker.desktop` (after gracefully stopping any running instance via `--exit`).
+
+### Building Reproducible Release Packages Locally (`.tar.gz` and `.deb`)
+
+`scripts/linux-package.sh` builds the self-contained single-file `linux-x64` binary via `scripts/linux-build.sh`, runs headless `--exit` smoke checks (in isolated XDG runtime directories so running user instances are untouched), generates Linux `THIRD_PARTY_NOTICES.md`, exports deterministic Freedesktop hicolor icons from the checked-in SVG/ICO assets, and writes reproducible `mailchecker-<version>-linux-x64.tar.gz`, `mailchecker_<version>_amd64.deb`, and `SHA256SUMS.linux` into `publish/linux-release/`:
+
+```bash
+./scripts/linux-package.sh
+```
+
+Useful options (works on native Linux and WSL):
+
+- `--output-dir <dir>` — write packages and `SHA256SUMS.linux` to a custom directory (default: `publish/linux-release`).
+- `--source-date-epoch <sec>` — pin archive/package timestamps for reproducible builds (for example, `--source-date-epoch "$(git log -1 --format=%ct v1.2.0)"`; defaults to `$SOURCE_DATE_EPOCH` or the `HEAD` commit timestamp).
+- `--skip-web` — reuse an already-built `src/MailChecker.Web/dist/index.html` and `src/MailChecker.Web/obj/bundled-npm-packages.json`.
+- `--binary <path>` — package an already-built self-contained single-file `linux-x64` `mailchecker` binary without re-running `scripts/linux-build.sh`.
+- `--dotnet-root <dir>` — point to a custom `.NET 10 SDK` directory when `dotnet` is not installed globally on `PATH`.
 
 ### Command-Line Arguments
 
