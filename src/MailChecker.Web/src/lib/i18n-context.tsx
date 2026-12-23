@@ -6,31 +6,37 @@ import {
   normalizeLanguage,
   type Translations,
 } from "./i18n";
+import type { HostPlatform } from "./types";
 
 interface I18nContextValue {
   language: AppLanguage;
+  platform: HostPlatform;
   t: Translations;
 }
 
 const I18nContext = createContext<I18nContextValue>({
   language: DEFAULT_LANGUAGE,
-  t: getTranslations(DEFAULT_LANGUAGE),
+  platform: "windows",
+  t: getTranslations(DEFAULT_LANGUAGE, "windows"),
 });
 
 export function I18nProvider({
   language,
+  platform = "windows",
   children,
 }: {
   language: string | null | undefined;
+  platform?: HostPlatform;
   children: ReactNode;
 }) {
   const normalized = normalizeLanguage(language);
   const value = useMemo<I18nContextValue>(
     () => ({
       language: normalized,
-      t: getTranslations(normalized),
+      platform,
+      t: getTranslations(normalized, platform),
     }),
-    [normalized]
+    [normalized, platform]
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

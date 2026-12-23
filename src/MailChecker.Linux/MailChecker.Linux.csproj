@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>MailChecker.Linux</RootNamespace>
+    <AssemblyName>mailchecker</AssemblyName>
+    <Product>Mail Checker</Product>
+    <AssemblyTitle>Mail Checker (Linux)</AssemblyTitle>
+    <Description>Linux native GTK + WebKitGTK system tray IMAP mail checker</Description>
+    <StartupObject>MailChecker.Linux.Program</StartupObject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MailChecker.Core\MailChecker.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MailChecker.Tests" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('..\MailChecker.Web\dist\index.html')">
+    <EmbeddedResource Include="..\MailChecker.Web\dist\**\*">
+      <LogicalName>MailChecker.Linux.WebDist.%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <Target Name="NotifyIfWebDistMissing" BeforeTargets="BeforeBuild" Condition="!Exists('..\MailChecker.Web\dist\index.html')">
+    <Message Importance="High" Text="MailChecker.Linux: frontend build not found (..\MailChecker.Web\dist\index.html). Run 'npm run build' in src/MailChecker.Web (or scripts/linux-build.sh) before building." />
+  </Target>
+</Project>

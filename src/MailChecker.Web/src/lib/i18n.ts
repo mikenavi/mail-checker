@@ -1,3 +1,5 @@
+import type { HostPlatform } from "./types";
+
 export type AppLanguage = "en" | "ru";
 
 export const DEFAULT_LANGUAGE: AppLanguage = "en";
@@ -61,6 +63,11 @@ export interface Translations {
     checkNow: string;
     checkNowTooltip: string;
     addMailbox: string;
+    quitApp: string;
+    quitAppTooltip: string;
+  };
+  trayFallback: {
+    banner: string;
   };
   emptyState: {
     title: string;
@@ -156,6 +163,7 @@ export interface Translations {
     useDark: string;
     languageLabel: string;
     minimizeToTrayHint: string;
+    trayUnavailableHint: string;
   };
   deleteDialog: {
     fallbackName: string;
@@ -218,6 +226,12 @@ const EN_TRANSLATIONS: Translations = {
     checkNow: "Check now",
     checkNowTooltip: "Check all active mailboxes (F5)",
     addMailbox: "Add mailbox",
+    quitApp: "Quit",
+    quitAppTooltip: "Exit Mail Checker completely (Ctrl+Q)",
+  },
+  trayFallback: {
+    banner:
+      "No system tray detected in this session. Mail checking stays active while this window is open; closing the window exits the app.",
   },
   emptyState: {
     title: "Add your first mailbox",
@@ -324,6 +338,7 @@ const EN_TRANSLATIONS: Translations = {
     useDark: "Switch to dark theme",
     languageLabel: "Interface language",
     minimizeToTrayHint: "Closing minimizes to tray",
+    trayUnavailableHint: "No system tray · closing exits",
   },
   deleteDialog: {
     fallbackName: "mailbox",
@@ -401,6 +416,12 @@ const RU_TRANSLATIONS: Translations = {
     checkNow: "Проверить сейчас",
     checkNowTooltip: "Проверить все активные ящики (F5)",
     addMailbox: "Добавить ящик",
+    quitApp: "Выход",
+    quitAppTooltip: "Полностью завершить работу приложения (Ctrl+Q)",
+  },
+  trayFallback: {
+    banner:
+      "В этой сессии системный трей не обнаружен. Проверка почты работает, пока открыто окно; закрытие окна завершит приложение.",
   },
   emptyState: {
     title: "Добавьте первый почтовый ящик",
@@ -507,6 +528,7 @@ const RU_TRANSLATIONS: Translations = {
     useDark: "Включить тёмную тему",
     languageLabel: "Язык интерфейса",
     minimizeToTrayHint: "Закрытие окна сворачивает в трей",
+    trayUnavailableHint: "Трей недоступен · закрытие завершает работу",
   },
   deleteDialog: {
     fallbackName: "ящик",
@@ -571,6 +593,86 @@ const RU_TRANSLATIONS: Translations = {
   },
 };
 
-export function getTranslations(language: AppLanguage): Translations {
+const EN_LINUX_TRANSLATIONS: Translations = {
+  ...EN_TRANSLATIONS,
+  emptyState: {
+    ...EN_TRANSLATIONS.emptyState,
+    securityNote:
+      "App passwords are stored locally in the system keyring (Secret Service).",
+  },
+  passwordHints: {
+    ...EN_TRANSLATIONS.passwordHints,
+    stored: "Password is stored in the system keyring (Secret Service).",
+    gmail:
+      "Enter the 16-character Google app password. Stored securely in Secret Service.",
+    yandex:
+      "Create an app password in Yandex ID and enable IMAP. Stored securely in Secret Service.",
+    mailru:
+      "Create an external app password in Mail ID. Stored securely in Secret Service.",
+    rambler:
+      "Enable IMAP access in Rambler Mail settings. Stored securely in Secret Service.",
+    custom:
+      "IMAP app password without OAuth. Stored locally in Secret Service.",
+  },
+  globalSettings: {
+    ...EN_TRANSLATIONS.globalSettings,
+    launchOnStartup: "Start on login",
+  },
+  deleteDialog: {
+    ...EN_TRANSLATIONS.deleteDialog,
+    description: (displayName, username) =>
+      `Mailbox "${displayName}"${username ? ` (${username})` : ""} will be removed from monitoring. The saved app password will also be deleted from the system keyring (Secret Service).`,
+  },
+  bridge: {
+    ...EN_TRANSLATIONS.bridge,
+    previewImapOnlyDesktop:
+      "IMAP connection test is available in the desktop app.",
+  },
+};
+
+const RU_LINUX_TRANSLATIONS: Translations = {
+  ...RU_TRANSLATIONS,
+  emptyState: {
+    ...RU_TRANSLATIONS.emptyState,
+    securityNote:
+      "Пароли приложений сохраняются локально в системной связке ключей (Secret Service).",
+  },
+  passwordHints: {
+    ...RU_TRANSLATIONS.passwordHints,
+    stored: "Пароль хранится в системной связке ключей (Secret Service).",
+    gmail:
+      "Введите 16 символов из пароля приложения Google. Пароль хранится в Secret Service.",
+    yandex:
+      "Создайте пароль приложения в Яндекс ID и включите IMAP. Пароль хранится в Secret Service.",
+    mailru:
+      "Создайте пароль для внешнего приложения в Mail ID. Пароль хранится в Secret Service.",
+    rambler:
+      "Включите доступ по IMAP в настройках Рамблера. Пароль хранится в Secret Service.",
+    custom:
+      "Пароль приложения IMAP без OAuth. Хранится локально в Secret Service.",
+  },
+  globalSettings: {
+    ...RU_TRANSLATIONS.globalSettings,
+    launchOnStartup: "Автозапуск при входе",
+  },
+  deleteDialog: {
+    ...RU_TRANSLATIONS.deleteDialog,
+    description: (displayName, username) =>
+      `Ящик «${displayName}»${username ? ` (${username})` : ""} будет удалён из проверки. Сохранённый пароль приложения также будет удалён из системной связки ключей (Secret Service).`,
+  },
+  bridge: {
+    ...RU_TRANSLATIONS.bridge,
+    previewImapOnlyDesktop:
+      "Проверка IMAP доступна в настольном приложении.",
+  },
+};
+
+export function getTranslations(
+  language: AppLanguage,
+  platform: HostPlatform = "windows"
+): Translations {
+  if (platform === "linux") {
+    return language === "ru" ? RU_LINUX_TRANSLATIONS : EN_LINUX_TRANSLATIONS;
+  }
   return language === "ru" ? RU_TRANSLATIONS : EN_TRANSLATIONS;
 }

@@ -3,7 +3,7 @@ import {
   DEFAULT_LANGUAGE,
   getTranslations,
 } from "./i18n";
-import type { ImapSecurityMode, ProviderPresetDto } from "./types";
+import type { HostPlatform, ImapSecurityMode, ProviderPresetDto } from "./types";
 
 export const PRESET_IDS = {
   gmail: "gmail",
@@ -139,14 +139,25 @@ export function getProviderDotColor(presetId: string, enabled: boolean): string 
   }
 }
 
+function tryParseUrl(value: string): URL | null {
+  if (!value) {
+    return null;
+  }
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
 export function yandexUidFromUrl(value: string): string {
-  const url = URL.parse(value);
+  const url = tryParseUrl(value);
   const uid = url?.searchParams.get("uid") ?? "";
   return (url?.hostname === "mail.yandex.ru" || url?.hostname === "mail.360.yandex.ru") && /^\d+$/.test(uid) ? uid : "";
 }
 
 export function yandexInboxUrl(uid: string, currentUrl: string): string {
-  const base = URL.parse(currentUrl)?.hostname === "mail.360.yandex.ru"
+  const base = tryParseUrl(currentUrl)?.hostname === "mail.360.yandex.ru"
     ? "https://mail.360.yandex.ru/"
     : "https://mail.yandex.ru/";
   return uid ? `${base}?uid=${uid}#inbox` : base;
@@ -185,9 +196,10 @@ export function getShortPasswordHint(
     hasStoredPassword: boolean;
     credentialsChanged: boolean;
   },
-  language: AppLanguage = DEFAULT_LANGUAGE
+  language: AppLanguage = DEFAULT_LANGUAGE,
+  platform: HostPlatform = "windows"
 ): string {
-  const t = getTranslations(language);
+  const t = getTranslations(language, platform);
 
   if (!options.isNew && options.credentialsChanged) {
     return t.passwordHints.credentialsChanged;

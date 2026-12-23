@@ -10,8 +10,10 @@ import type {
   BootstrapPayload,
   DeleteMailboxResultDto,
   GlobalSettingsDto,
+  HostCapabilitiesDto,
   HostCommandPayload,
   HostMessage,
+  HostPlatform,
   HostResponseMessage,
   MailboxEntryDto,
   SaveMailboxRequestPayload,
@@ -39,11 +41,21 @@ interface ChromeWebView {
   ) => void;
 }
 
+interface WebKitMessageHandler {
+  postMessage: (message: string) => void;
+}
+
 declare global {
   interface Window {
     chrome?: {
       webview?: ChromeWebView;
     };
+    webkit?: {
+      messageHandlers?: {
+        mailchecker?: WebKitMessageHandler;
+      };
+    };
+    __mailCheckerReceive?: (payload: unknown) => void;
   }
 }
 
@@ -52,6 +64,7 @@ export interface BridgeListeners {
   onStateChanged: (payload: AggregatedMailStateDto) => void;
   onSettingsChanged: (payload: SettingsChangedPayload) => void;
   onCommand: (payload: HostCommandPayload) => void;
+  onHostStateChanged?: (payload: HostCapabilitiesDto) => void;
 }
 
 export interface RequestResult<T> {
@@ -68,24 +81,78 @@ interface PendingRequest {
 
 const REQUEST_TIMEOUT_MS = 32_000;
 
-function getWebView(): ChromeWebView | null {
+function createUuid(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function getWebView2(): ChromeWebView | null {
   return window.chrome?.webview ?? null;
 }
 
+function getWebKitHandler(): WebKitMessageHandler | null {
+  return window.webkit?.messageHandlers?.mailchecker ?? null;
+}
+
+function postRawToHost(serialized: string): boolean {
+  const webView2 = getWebView2();
+  if (webView2) {
+    webView2.postMessage(serialized);
+    return true;
+  }
+
+  const webKit = getWebKitHandler();
+  if (webKit) {
+    webKit.postMessage(serialized);
+    return true;
+  }
+
+  return false;
+}
+
+export function isRunningInDesktopHost(): boolean {
+  return getWebView2() !== null || getWebKitHandler() !== null;
+}
+
 export function isRunningInWebView2(): boolean {
-  return getWebView() !== null;
+  return isRunningInDesktopHost();
+}
+
+export function getDefaultHostCapabilities(): HostCapabilitiesDto {
+  const isLinuxWebKit = getWebKitHandler() !== null;
+  return {
+    platform: isLinuxWebKit ? "linux" : "windows",
+    trayAvailable: true,
+    canExitFromWindow: isLinuxWebKit,
+  };
 }
 
 class MailCheckerBridge {
   private listeners = new Set<BridgeListeners>();
   private pending = new Map<string, PendingRequest>();
-  private readonly session = crypto.randomUUID();
+  private readonly session = createUuid();
   private nextRequestSeq = 1;
   private initialized = false;
 
   private activeLanguage: AppLanguage = DEFAULT_LANGUAGE;
+  private activePlatform: HostPlatform = getDefaultHostCapabilities().platform;
 
-  // In-memory state used ONLY outside WebView2 (standalone browser preview)
+  // In-memory state used ONLY outside desktop hosts (standalone browser preview)
   private previewSettings: GlobalSettingsDto = {
     lightTheme: false,
     language: DEFAULT_LANGUAGE,
@@ -100,9 +167,8 @@ class MailCheckerBridge {
     this.ensureListening();
     this.listeners.add(listener);
 
-    const webView = getWebView();
-    if (webView) {
-      webView.postMessage(JSON.stringify({ type: "ready" }));
+    if (postRawToHost(JSON.stringify({ type: "ready" }))) {
+      // Host will reply with bootstrap event.
     } else {
       queueMicrotask(() => {
         listener.onBootstrap(this.buildPreviewBootstrap());
@@ -117,7 +183,7 @@ class MailCheckerBridge {
   public async saveMailbox(
     payload: SaveMailboxRequestPayload
   ): Promise<RequestResult<SaveMailboxResultDto>> {
-    if (!getWebView()) {
+    if (!isRunningInDesktopHost()) {
       return this.handlePreviewSave(payload);
     }
     return this.request<SaveMailboxResultDto>("saveMailbox", payload);
@@ -126,8 +192,8 @@ class MailCheckerBridge {
   public async testConnection(
     payload: TestConnectionRequestPayload
   ): Promise<RequestResult<TestConnectionResultDto>> {
-    if (!getWebView()) {
-      const t = getTranslations(this.activeLanguage);
+    if (!isRunningInDesktopHost()) {
+      const t = getTranslations(this.activeLanguage, this.activePlatform);
       return {
         ok: true,
         data: {
@@ -144,7 +210,7 @@ class MailCheckerBridge {
   public async deleteMailbox(
     mailboxId: string
   ): Promise<RequestResult<DeleteMailboxResultDto>> {
-    if (!getWebView()) {
+    if (!isRunningInDesktopHost()) {
       this.previewMailboxes = this.previewMailboxes.filter(
         (m) => m.config.id !== mailboxId
       );
@@ -155,14 +221,14 @@ class MailCheckerBridge {
   }
 
   public async refreshAll(): Promise<RequestResult<void>> {
-    if (!getWebView()) {
+    if (!isRunningInDesktopHost()) {
       return { ok: true };
     }
     return this.request<void>("refreshAll");
   }
 
   public async refreshMailbox(mailboxId: string): Promise<RequestResult<void>> {
-    if (!getWebView()) {
+    if (!isRunningInDesktopHost()) {
       return { ok: true };
     }
     return this.request<void>("refreshMailbox", { mailboxId });
@@ -172,8 +238,8 @@ class MailCheckerBridge {
     url?: string;
     mailboxId?: string;
   }): Promise<RequestResult<void>> {
-    if (!getWebView()) {
-      const t = getTranslations(this.activeLanguage);
+    if (!isRunningInDesktopHost()) {
+      const t = getTranslations(this.activeLanguage, this.activePlatform);
       return {
         ok: false,
         error: t.bridge.previewBrowserOnlyDesktop,
@@ -188,7 +254,7 @@ class MailCheckerBridge {
     if (payload.language !== undefined) {
       this.activeLanguage = normalizeLanguage(payload.language);
     }
-    if (!getWebView()) {
+    if (!isRunningInDesktopHost()) {
       this.previewSettings = {
         ...this.previewSettings,
         ...payload,
@@ -208,10 +274,11 @@ class MailCheckerBridge {
   }
 
   public hideWindow(): void {
-    const webView = getWebView();
-    if (webView) {
-      webView.postMessage(JSON.stringify({ type: "hideWindow" }));
-    }
+    postRawToHost(JSON.stringify({ type: "hideWindow" }));
+  }
+
+  public quitApplication(): void {
+    postRawToHost(JSON.stringify({ type: "quitApplication" }));
   }
 
   private ensureListening(): void {
@@ -220,24 +287,30 @@ class MailCheckerBridge {
     }
     this.initialized = true;
 
-    const webView = getWebView();
-    if (!webView) {
-      return;
+    const webView2 = getWebView2();
+    if (webView2) {
+      webView2.addEventListener("message", this.handleWebView2Message);
     }
 
-    webView.addEventListener("message", this.handleRawMessage);
+    window.__mailCheckerReceive = (payload: unknown) => {
+      this.dispatchRawPayload(payload);
+    };
   }
 
-  private handleRawMessage = (event: WebView2MessageEvent): void => {
+  private handleWebView2Message = (event: WebView2MessageEvent): void => {
+    this.dispatchRawPayload(event.data);
+  };
+
+  private dispatchRawPayload(raw: unknown): void {
     let parsed: HostMessage | null = null;
-    if (typeof event.data === "string") {
+    if (typeof raw === "string") {
       try {
-        parsed = JSON.parse(event.data) as HostMessage;
+        parsed = JSON.parse(raw) as HostMessage;
       } catch {
         return;
       }
-    } else if (event.data && typeof event.data === "object") {
-      parsed = event.data as HostMessage;
+    } else if (raw && typeof raw === "object") {
+      parsed = raw as HostMessage;
     }
 
     if (!parsed || typeof parsed.type !== "string") {
@@ -255,6 +328,9 @@ class MailCheckerBridge {
           this.activeLanguage = normalizeLanguage(
             parsed.payload.settings.language
           );
+          if (parsed.payload.host?.platform) {
+            this.activePlatform = parsed.payload.host.platform;
+          }
           listener.onBootstrap(parsed.payload);
           break;
         case "stateChanged":
@@ -269,9 +345,13 @@ class MailCheckerBridge {
         case "command":
           listener.onCommand(parsed.payload);
           break;
+        case "hostStateChanged":
+          this.activePlatform = parsed.payload.platform;
+          listener.onHostStateChanged?.(parsed.payload);
+          break;
       }
     }
-  };
+  }
 
   private resolvePending(msg: HostResponseMessage): void {
     const entry = this.pending.get(msg.requestId);
@@ -289,9 +369,8 @@ class MailCheckerBridge {
   }
 
   private request<T>(type: string, payload?: unknown): Promise<RequestResult<T>> {
-    const webView = getWebView();
-    if (!webView) {
-      const t = getTranslations(this.activeLanguage);
+    if (!isRunningInDesktopHost()) {
+      const t = getTranslations(this.activeLanguage, this.activePlatform);
       return Promise.resolve({
         ok: false,
         error: t.bridge.noHostConnection,
@@ -302,7 +381,7 @@ class MailCheckerBridge {
     return new Promise<RequestResult<T>>((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
-        const t = getTranslations(this.activeLanguage);
+        const t = getTranslations(this.activeLanguage, this.activePlatform);
         resolve({
           ok: false,
           error: t.bridge.requestTimeout,
@@ -319,7 +398,7 @@ class MailCheckerBridge {
           ? { type, requestId }
           : { type, requestId, payload };
 
-      webView.postMessage(JSON.stringify(body));
+      postRawToHost(JSON.stringify(body));
     });
   }
 
@@ -330,6 +409,7 @@ class MailCheckerBridge {
       mailboxes: this.previewMailboxes,
       state: this.buildPreviewState(),
       pendingAction: null,
+      host: getDefaultHostCapabilities(),
     };
   }
 
@@ -362,7 +442,7 @@ class MailCheckerBridge {
     payload: SaveMailboxRequestPayload
   ): RequestResult<SaveMailboxResultDto> {
     const id = payload.isNew
-      ? crypto.randomUUID().replace(/-/g, "")
+      ? createUuid().replace(/-/g, "")
       : payload.config.id;
     const savedEntry: MailboxEntryDto = {
       config: { ...payload.config, id },

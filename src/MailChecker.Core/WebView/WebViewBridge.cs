@@ -7,15 +7,30 @@ using MailChecker.Core.Presets;
 using MailChecker.Core.Security;
 using MailChecker.Core.Services;
 
-namespace MailChecker.App.UI;
+namespace MailChecker.Core.WebView;
 
 /// <summary>
-/// Ограниченный JSON IPC-мост между WebView2 UI и бизнес-логикой MailChecker.
-/// Никогда не передаёт сохранённые пароли в UI и никогда не логирует чувствительные payload.
+/// Runtime host platform capabilities reported to the embedded WebView frontend.
 /// </summary>
-internal sealed class WebViewBridge : IDisposable
+public sealed record WebViewHostCapabilities(
+    string Platform,
+    bool TrayAvailable,
+    bool CanExitFromWindow)
 {
-    private const int MaxMessageCharacters = 128 * 1024;
+    public static WebViewHostCapabilities CreateDefault() => new(
+        Platform: OperatingSystem.IsLinux() ? "linux" : "windows",
+        TrayAvailable: true,
+        CanExitFromWindow: false);
+}
+
+/// <summary>
+/// Bounded JSON IPC bridge between the embedded WebView UI (WebView2 on Windows, WebKitGTK on Linux)
+/// and MailChecker.Core business logic.
+/// Never transmits stored passwords back to the UI and never logs sensitive payloads.
+/// </summary>
+public sealed class WebViewBridge : IDisposable
+{
+    public const int MaxMessageCharacters = 128 * 1024;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -31,9 +46,11 @@ internal sealed class WebViewBridge : IDisposable
     private readonly Action<AppSettings, string?, string?> _onSettingsCommitted;
     private readonly Action _onHideWindow;
     private readonly Action<string> _postJsonToUi;
+    private readonly Action? _onQuitApplication;
 
     private AppSettings _settings;
     private AggregatedMailState _latestState;
+    private WebViewHostCapabilities _hostCapabilities;
     private bool _isUiReady;
     private string? _pendingAddMailboxPresetId;
     private CancellationTokenSource? _testConnectionCts;
@@ -48,7 +65,9 @@ internal sealed class WebViewBridge : IDisposable
         IAppLogger logger,
         Action<AppSettings, string?, string?> onSettingsCommitted,
         Action onHideWindow,
-        Action<string> postJsonToUi)
+        Action<string> postJsonToUi,
+        WebViewHostCapabilities? hostCapabilities = null,
+        Action? onQuitApplication = null)
     {
         _settings = initialSettings.Clone();
         _settings.Normalize();
@@ -60,6 +79,23 @@ internal sealed class WebViewBridge : IDisposable
         _onSettingsCommitted = onSettingsCommitted;
         _onHideWindow = onHideWindow;
         _postJsonToUi = postJsonToUi;
+        _hostCapabilities = hostCapabilities ?? WebViewHostCapabilities.CreateDefault();
+        _onQuitApplication = onQuitApplication;
+    }
+
+    public void UpdateHostCapabilities(WebViewHostCapabilities capabilities)
+    {
+        ArgumentNullException.ThrowIfNull(capabilities);
+        if (_disposed || _hostCapabilities == capabilities)
+        {
+            return;
+        }
+
+        _hostCapabilities = capabilities;
+        if (_isUiReady)
+        {
+            SendEvent("hostStateChanged", _hostCapabilities);
+        }
     }
 
     public void UpdateLiveState(AggregatedMailState state)
@@ -123,9 +159,16 @@ internal sealed class WebViewBridge : IDisposable
 
     public void SyncTheme(bool light)
     {
-        if (_disposed) return;
+        if (_disposed)
+        {
+            return;
+        }
+
         _settings.LightTheme = light;
-        if (_isUiReady) SendSettingsChanged();
+        if (_isUiReady)
+        {
+            SendSettingsChanged();
+        }
     }
 
     public void SyncTrayMenuSize(string menuSize)
@@ -171,7 +214,7 @@ internal sealed class WebViewBridge : IDisposable
 
         if (rawMessage.Length > MaxMessageCharacters)
         {
-            _logger.Warn("IPC: отклонено слишком большое сообщение от UI.");
+            _logger.Warn("IPC: rejected oversized message from UI.");
             return;
         }
 
@@ -182,7 +225,7 @@ internal sealed class WebViewBridge : IDisposable
         }
         catch
         {
-            _logger.Warn("IPC: получено некорректное JSON-сообщение от UI.");
+            _logger.Warn("IPC: received malformed JSON message from UI.");
             return;
         }
 
@@ -234,15 +277,27 @@ internal sealed class WebViewBridge : IDisposable
                     _onHideWindow();
                     break;
 
+                case "quitApplication":
+                    if (_hostCapabilities.CanExitFromWindow && _onQuitApplication is not null)
+                    {
+                        _onQuitApplication();
+                    }
+                    break;
+
                 default:
-                    _logger.Warn($"IPC: отклонена неизвестная команда «{SanitizeCommandName(envelope.Type)}».");
+                    _logger.Warn($"IPC: rejected unknown command '{SanitizeCommandName(envelope.Type)}'.");
                     SendError(requestId, AppStrings.BridgeUnsupportedCommand(_settings.Language));
                     break;
             }
         }
+        catch (SecretStoreException ex)
+        {
+            _logger.Warn($"IPC: secret store failure on command '{SanitizeCommandName(envelope.Type)}': {ex.Message}");
+            SendError(requestId, ex.Message);
+        }
         catch (Exception ex)
         {
-            _logger.Error($"IPC: ошибка обработки команды «{SanitizeCommandName(envelope.Type)}».", ex);
+            _logger.Error($"IPC: failed to process command '{SanitizeCommandName(envelope.Type)}'.", ex);
             SendError(requestId, envelope.Type is "saveMailbox" or "deleteMailbox" or "updateGlobalSettings"
                 ? AppStrings.BridgeSaveSettingsFailed(_settings.Language)
                 : AppStrings.BridgeInternalError(_settings.Language));
@@ -266,7 +321,8 @@ internal sealed class WebViewBridge : IDisposable
             Presets: ProviderPresets.GetAll(_settings.Language).Select(MapPreset).ToList(),
             Mailboxes: BuildMailboxEntries(),
             State: MapState(_latestState),
-            PendingAction: pending);
+            PendingAction: pending,
+            Host: _hostCapabilities);
 
         SendEvent("bootstrap", bootstrap);
     }
@@ -316,10 +372,14 @@ internal sealed class WebViewBridge : IDisposable
         }
 
         var next = _settings.Clone();
-        if (existing == null)
+        if (existing is null)
+        {
             next.Mailboxes.Add(config);
+        }
         else
+        {
             next.Mailboxes[_settings.Mailboxes.IndexOf(existing)] = config;
+        }
 
         _onSettingsCommitted(next, config.Id, enteredPassword);
         _settings = next;
@@ -352,7 +412,7 @@ internal sealed class WebViewBridge : IDisposable
                 m => string.Equals(m.Id, payload.Config.Id, StringComparison.OrdinalIgnoreCase));
         }
 
-        // Для нового ящика используем новый временный ID, чтобы исключить обращение к чужой записи в Credential Manager.
+        // For new mailboxes use a fresh temporary ID so an attacker cannot probe another stored credential.
         var candidateId = !isNew && existing is not null
             ? existing.Id
             : Guid.NewGuid().ToString("N");
@@ -367,7 +427,7 @@ internal sealed class WebViewBridge : IDisposable
             return;
         }
 
-        // Защита в глубину: не допускаем чтения сохранённого пароля, если логин или хост изменены.
+        // Defense in depth: never reuse a stored password if host or username changed.
         if (!canReuseStoredPassword && string.IsNullOrEmpty(enteredPassword))
         {
             SendError(requestId, AppStrings.ConnectionTestPasswordRequired(_settings.Language));
@@ -437,11 +497,12 @@ internal sealed class WebViewBridge : IDisposable
         }
         catch (Exception ex)
         {
-            _logger.Error("Ящик удалён, но пароль остался в хранилище Windows.", ex);
+            _logger.Error("Mailbox removed, but deleting its stored password failed.", ex);
             SendSettingsChanged();
             SendError(requestId, AppStrings.BridgeMailboxDeletedPasswordFailed(_settings.Language));
             return;
         }
+
         _latestState = _coordinator.CurrentState;
 
         SendSettingsChanged();
@@ -720,7 +781,7 @@ internal sealed class WebViewBridge : IDisposable
         }
         catch (ObjectDisposedException)
         {
-            // Предыдущая проверка уже завершилась.
+            // Previous connection test already ended.
         }
     }
 
@@ -870,7 +931,8 @@ internal sealed class WebViewBridge : IDisposable
         IReadOnlyList<ProviderPresetDto> Presets,
         IReadOnlyList<MailboxEntryDto> Mailboxes,
         AggregatedMailStateDto State,
-        PendingActionDto? PendingAction);
+        PendingActionDto? PendingAction,
+        WebViewHostCapabilities Host);
 
     private sealed record SettingsChangedPayloadDto(
         GlobalSettingsDto Settings,

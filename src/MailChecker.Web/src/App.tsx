@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -18,7 +19,11 @@ import {
 } from "@/components/MailboxEditor";
 import { MailboxList } from "@/components/MailboxList";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { bridge, isRunningInWebView2 } from "@/lib/bridge";
+import {
+  bridge,
+  getDefaultHostCapabilities,
+  isRunningInDesktopHost,
+} from "@/lib/bridge";
 import {
   DEFAULT_LANGUAGE,
   getTranslations,
@@ -33,6 +38,7 @@ import {
 import type {
   AggregatedMailStateDto,
   GlobalSettingsDto,
+  HostCapabilitiesDto,
   MailboxEntryDto,
   MailboxSnapshotDto,
   ProviderPresetDto,
@@ -67,6 +73,9 @@ const EMPTY_STATE: AggregatedMailStateDto = {
 export default function App() {
   const [bootstrapped, setBootstrapped] = useState(false);
   const [settings, setSettings] = useState<GlobalSettingsDto>(DEFAULT_SETTINGS);
+  const [host, setHost] = useState<HostCapabilitiesDto>(() =>
+    getDefaultHostCapabilities()
+  );
   const [presets, setPresets] =
     useState<ProviderPresetDto[]>(FALLBACK_PRESETS);
   const [mailboxes, setMailboxes] = useState<MailboxEntryDto[]>([]);
@@ -100,7 +109,7 @@ export default function App() {
   }, [settings.lightTheme]);
 
   const language = normalizeLanguage(settings.language);
-  const t = getTranslations(language);
+  const t = getTranslations(language, host.platform);
 
   useEffect(() => {
     document.documentElement.lang = language;
@@ -145,6 +154,9 @@ export default function App() {
       onBootstrap: (payload) => {
         const nextLang = normalizeLanguage(payload.settings.language);
         setSettings({ ...payload.settings, language: nextLang });
+        if (payload.host) {
+          setHost(payload.host);
+        }
         setPresets(
           payload.presets.length > 0
             ? payload.presets
@@ -205,6 +217,10 @@ export default function App() {
           startRef.current(cmd.presetId);
         }
       },
+
+      onHostStateChanged: (nextHost) => {
+        setHost(nextHost);
+      },
     });
 
     return unsubscribe;
@@ -229,6 +245,17 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        event.key.toLowerCase() === "q" &&
+        host.canExitFromWindow
+      ) {
+        event.preventDefault();
+        bridge.quitApplication();
+        return;
+      }
+
       if (event.key === "F5") {
         event.preventDefault();
         handleRefreshAll();
@@ -252,7 +279,7 @@ export default function App() {
         event.preventDefault();
         if (isCreating) {
           navigate(handleCancelCreate);
-        } else {
+        } else if (host.trayAvailable) {
           bridge.hideWindow();
         }
       }
@@ -265,6 +292,8 @@ export default function App() {
     navigate,
     handleCancelCreate,
     handleRefreshAll,
+    host.canExitFromWindow,
+    host.trayAvailable,
     isCreating,
     mailboxes.length,
   ]);
@@ -318,7 +347,7 @@ export default function App() {
       setSaveRevision((prev) => prev + 1);
       setFeedback({
         kind: "success",
-        code: isRunningInWebView2() ? "saved" : "savedPreview",
+        code: isRunningInDesktopHost() ? "saved" : "savedPreview",
       });
     },
     []
@@ -437,14 +466,26 @@ export default function App() {
     : `edit:${editingEntry?.config.id ?? "none"}:${saveRevision}`;
 
   return (
-    <I18nProvider language={language}>
+    <I18nProvider language={language} platform={host.platform}>
       <TooltipProvider delayDuration={300}>
         <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
           <AppHeader
             state={mailState}
             onRefreshAll={handleRefreshAll}
             onAddMailbox={() => startCreateMailbox(PRESET_IDS.gmail)}
+            showQuitButton={!host.trayAvailable && host.canExitFromWindow}
+            onQuit={() => bridge.quitApplication()}
           />
+
+          {bootstrapped && host.platform === "linux" && !host.trayAvailable && (
+            <div
+              role="status"
+              className="flex shrink-0 items-center gap-2 border-b border-amber-800/70 bg-amber-950/50 px-4 py-1.5 text-xs text-amber-300 select-none"
+            >
+              <AlertTriangle className="size-3.5 shrink-0" />
+              <span className="truncate">{t.trayFallback.banner}</span>
+            </div>
+          )}
 
           {!bootstrapped ? (
             <main className="flex flex-1 min-h-0 items-center justify-center bg-background">
@@ -547,6 +588,7 @@ export default function App() {
 
           <GlobalSettingsBar
             settings={settings}
+            trayAvailable={host.trayAvailable}
             onUpdate={(patch) => void handleUpdateGlobalSettings(patch)}
           />
 
