@@ -328,27 +328,27 @@ jobs:
           $ErrorActionPreference = 'Stop'
 
           $notes = @'
-          ## Файлы релиза (Windows x64)
+          ## Release Assets (Windows x64)
 
-          - **`MailChecker.exe`** — компактная однофайловая сборка (*framework-dependent*), требует установленный **.NET 10 Desktop Runtime (x64)**.
-          - **`MailChecker-Standalone.exe`** — автономная однофайловая сборка (*self-contained*), включает .NET 10 внутри и не требует отдельной установки .NET.
-          - **`SHA256SUMS`** — контрольные суммы SHA-256 файлов релиза.
-          - **`THIRD_PARTY_NOTICES.md`** — лицензии и уведомления о правах всех сторонних компонентов (npm, NuGet, WebView2 SDK и .NET 10).
-          - **`LICENSE`** — лицензия MailChecker (MIT).
+          - **`MailChecker.exe`** — compact single-file build (*framework-dependent*); requires **.NET 10 Desktop Runtime (x64)** to be installed.
+          - **`MailChecker-Standalone.exe`** — standalone single-file build (*self-contained*); bundles .NET 10 and does not require a separate .NET installation.
+          - **`SHA256SUMS`** — SHA-256 checksums for the release files.
+          - **`THIRD_PARTY_NOTICES.md`** — licenses and copyright notices for all third-party components (npm, NuGet, WebView2 SDK, and .NET 10).
+          - **`LICENSE`** — Mail Checker license (MIT).
 
-          ## Установка и запуск
+          ## Installation and Running
 
-          - Оба файла переносимы и не зависят от имени EXE: **`MailChecker-Standalone.exe`** можно запускать напрямую под своим именем файла (или переименовать/установить как `%LocalAppData%\Programs\MailChecker\MailChecker.exe`).
-          - При установке из репозитория скрипт поддерживает оба варианта:
+          - Both executables are portable and filename-independent: **`MailChecker-Standalone.exe`** can be run directly under its own filename (or renamed/installed as `%LocalAppData%\Programs\MailChecker\MailChecker.exe`).
+          - When installing from the repository, the install script supports both variants:
             ```powershell
             powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker-Standalone.exe
             ```
-          - Настройки и логи хранятся отдельно в `%LocalAppData%\MailChecker`, пароли приложений — только в Windows Credential Manager (`MailChecker:mailbox:*`).
+          - Settings and logs are stored separately in `%LocalAppData%\MailChecker`; app passwords are stored only in Windows Credential Manager (`MailChecker:mailbox:*`).
 
-          ## Важные замечания
+          ## Important Notes
 
-          - **Microsoft Edge WebView2 Runtime**: не встроен ни в один из EXE (внутри только `WebView2Loader.dll`). Предустановлен в Windows 11 и большинстве сборок Windows 10; при отсутствии фоновая проверка почты и трей продолжают работать, а окно настроек покажет ссылку на официальную загрузку Runtime.
-          - **Неподписанные EXE**: бинарники не имеют цифровой подписи (Authenticode), поэтому Windows SmartScreen может показать предупреждение при первом запуске. Перед запуском сверьте контрольную сумму:
+          - **Microsoft Edge WebView2 Runtime**: not bundled in either executable (only `WebView2Loader.dll` is embedded). Preinstalled on Windows 11 and most Windows 10 systems; if missing, background mail checking and the system tray continue working, and the settings window displays a link to the official Runtime download.
+          - **Unsigned executables**: the binaries are not digitally signed (Authenticode), so Windows SmartScreen may show a warning on first launch. Verify the checksum before running:
             ```powershell
             Get-FileHash .\MailChecker-Standalone.exe -Algorithm SHA256
             ```

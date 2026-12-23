@@ -1,15 +1,15 @@
 ﻿<#
 .SYNOPSIS
-    Устанавливает или обновляет однофайловый EXE MailChecker (MailChecker.exe или MailChecker-Standalone.exe) для текущего пользователя Windows.
+    Installs or updates Mail Checker for the current Windows user.
 
 .DESCRIPTION
-    Копирует выбранный однофайловый EXE (framework-dependent MailChecker.exe или self-contained MailChecker-Standalone.exe)
-    в %LocalAppData%\Programs\MailChecker\MailChecker.exe,
-    оставляя пользовательские данные в %LocalAppData%\MailChecker и пароли в Windows Credential Manager без изменений.
-    Перед заменой файла безопасно завершает работающий экземпляр (включая запущенный MailChecker-Standalone.exe
-    или переименованную копию) через --exit.
-    Если запущена старая версия без --exit или процесс не завершился, скрипт не убивает процесс
-    и не перезаписывает работающий EXE — вместо этого просит закрыть приложение вручную через трей.
+    Copies MailChecker.exe or MailChecker-Standalone.exe to
+    %LocalAppData%\Programs\MailChecker\MailChecker.exe.
+    Settings and logs in %LocalAppData%\MailChecker and passwords in Windows Credential Manager stay intact.
+    The script asks the running instance to exit using --exit.
+    This also works for the standalone build and renamed executables.
+    If the running version does not support --exit or does not respond, close it from the tray.
+    The script never forces a process to stop or overwrites an executable in use.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
@@ -116,7 +116,7 @@ function Invoke-GracefulExit {
         return [int]$proc.ExitCode
     }
     catch {
-        Write-Warning "Не удалось запустить команду --exit: $($_.Exception.Message)"
+        Write-Warning "Could not run --exit: $($_.Exception.Message)"
         return -1
     }
     finally {
@@ -242,12 +242,12 @@ function Sync-AutoStartIfAlreadyEnabled {
 }
 
 if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
-    Write-Host 'Ошибка: этот скрипт предназначен только для Windows.' -ForegroundColor Red
+    Write-Host 'Error: This script only runs on Windows.' -ForegroundColor Red
     exit 1
 }
 
 if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-    Write-Host 'Ошибка: переменная окружения LOCALAPPDATA не задана.' -ForegroundColor Red
+    Write-Host 'Error: LOCALAPPDATA is not set.' -ForegroundColor Red
     exit 1
 }
 
@@ -270,22 +270,22 @@ if ([string]::IsNullOrWhiteSpace($SourceExe)) {
     }
 
     if ([string]::IsNullOrWhiteSpace($SourceExe)) {
-        Write-Host 'Не найден собранный MailChecker.exe или MailChecker-Standalone.exe.' -ForegroundColor Red
-        Write-Host 'Укажите файл через -SourceExe <путь> или опубликуйте однофайловый EXE:' -ForegroundColor Yellow
+        Write-Host 'Could not find MailChecker.exe or MailChecker-Standalone.exe.' -ForegroundColor Red
+        Write-Host 'Specify -SourceExe <path> or publish a single-file executable:' -ForegroundColor Yellow
         Write-Host '  dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish'
         exit 1
     }
 }
 
 if (-not (Test-Path -LiteralPath $SourceExe -PathType Leaf)) {
-    Write-Host "Ошибка: исходный файл не найден: $SourceExe" -ForegroundColor Red
+    Write-Host "Source file not found: $SourceExe" -ForegroundColor Red
     exit 1
 }
 
 $resolvedSourceExe = (Resolve-Path -LiteralPath $SourceExe).ProviderPath
 $sourceInfo = Get-Item -LiteralPath $resolvedSourceExe
 if ($sourceInfo.Length -le 0 -or -not [string]::Equals($sourceInfo.Extension, '.exe', [System.StringComparison]::OrdinalIgnoreCase)) {
-    Write-Host "Ошибка: указанный файл не похож на корректный EXE: $resolvedSourceExe" -ForegroundColor Red
+    Write-Host "Invalid executable: $resolvedSourceExe" -ForegroundColor Red
     exit 1
 }
 
@@ -299,21 +299,21 @@ $resolvedInstallDir = [System.IO.Path]::GetFullPath(
 $dataDir = [System.IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'MailChecker'))
 
 if ([string]::Equals($resolvedInstallDir.TrimEnd('\', '/'), $dataDir.TrimEnd('\', '/'), [System.StringComparison]::OrdinalIgnoreCase)) {
-    Write-Host "Ошибка: каталог программы не должен совпадать с каталогом данных ($dataDir). Используйте, например: $(Join-Path $env:LOCALAPPDATA 'Programs\MailChecker')." -ForegroundColor Red
+    Write-Host "Choose an installation folder separate from the data folder ($dataDir). For example, use $(Join-Path $env:LOCALAPPDATA 'Programs\MailChecker')." -ForegroundColor Red
     exit 1
 }
 
 $targetExe = Join-Path $resolvedInstallDir 'MailChecker.exe'
 if ([string]::Equals($resolvedSourceExe, $targetExe, [System.StringComparison]::OrdinalIgnoreCase)) {
-    Write-Host "Ошибка: исходный и целевой пути совпадают ($targetExe). Укажите собранный EXE из другой папки." -ForegroundColor Red
+    Write-Host "The source and destination are identical ($targetExe). Select an executable from another folder." -ForegroundColor Red
     exit 1
 }
 
-# 1. Безопасная остановка работающего экземпляра MailChecker (включая MailChecker-Standalone или переименованный EXE)
+# 1. Ask the running instance to exit, including standalone or renamed builds.
 $running = Get-CurrentSessionMailCheckerProcesses
 $mutexActive = Test-MailCheckerMutexExists
 if ($running.Count -gt 0 -or $mutexActive) {
-    Write-Host 'Обнаружен работающий экземпляр MailChecker. Отправка команды штатного завершения (--exit)...' -ForegroundColor Cyan
+    Write-Host 'Mail Checker is running. Requesting a clean shutdown (--exit)...' -ForegroundColor Cyan
     $exitCode = Invoke-GracefulExit -ExePath $resolvedSourceExe -TimeoutSeconds $ExitTimeoutSeconds
 
     if ($exitCode -eq 0) {
@@ -325,34 +325,34 @@ if ($running.Count -gt 0 -or $mutexActive) {
     if ($running.Count -gt 0 -or $mutexActive) {
         Write-Host ''
         if ($exitCode -eq 2) {
-            Write-Host 'Запущенный экземпляр MailChecker не поддерживает --exit (вероятно, старая версия).' -ForegroundColor Yellow
+            Write-Host 'The running version of Mail Checker does not support --exit.' -ForegroundColor Yellow
         }
         elseif ($exitCode -eq 1) {
-            Write-Host 'Запущенный экземпляр MailChecker не успел завершиться по команде --exit.' -ForegroundColor Yellow
+            Write-Host 'Mail Checker did not exit within the timeout.' -ForegroundColor Yellow
         }
         else {
-            Write-Host "Не удалось автоматически завершить MailChecker (код возврата --exit: $exitCode)." -ForegroundColor Yellow
+            Write-Host "Could not close Mail Checker automatically (--exit returned $exitCode)." -ForegroundColor Yellow
         }
 
         if ($running.Count -gt 0) {
-            Write-Host 'Работающие процессы:' -ForegroundColor Yellow
+            Write-Host 'Running processes:' -ForegroundColor Yellow
             Write-Host (Format-ProcessSummary -Processes $running)
         }
         else {
-            Write-Host 'Активен одноэкземплярный мьютекс MailChecker (возможно, приложение запущено под другим именем файла).' -ForegroundColor Yellow
+            Write-Host 'Mail Checker still holds the single-instance mutex. It may be running under another filename.' -ForegroundColor Yellow
         }
-        Write-Host 'Скрипт не завершает процесс принудительно и не перезаписывает работающий EXE.' -ForegroundColor Yellow
-        Write-Host 'Закройте MailChecker вручную через значок в системном трее: правый клик -> «Выход» / «Exit».' -ForegroundColor Yellow
+        Write-Host 'The script will not force the process to stop or overwrite a running executable.' -ForegroundColor Yellow
+        Write-Host 'Right-click the Mail Checker tray icon and select Exit.' -ForegroundColor Yellow
 
         if (-not (Test-CanPromptInteractively)) {
-            Write-Host 'Обновление отменено без изменений. Повторите запуск скрипта после закрытия MailChecker.' -ForegroundColor Red
+            Write-Host 'Update canceled. No files changed. Run the script again after closing Mail Checker.' -ForegroundColor Red
             exit 1
         }
 
         while ($true) {
-            $answer = Read-Host 'После закрытия MailChecker нажмите Enter для продолжения (или введите Q для отмены)'
+            $answer = Read-Host 'After closing Mail Checker, press Enter to continue or type Q to cancel'
             if ($null -eq $answer -or $answer.Trim().Equals('q', [System.StringComparison]::OrdinalIgnoreCase)) {
-                Write-Host 'Установка отменена пользователем. Существующий EXE и данные не изменены.' -ForegroundColor Yellow
+                Write-Host 'Installation canceled. The existing executable and data are unchanged.' -ForegroundColor Yellow
                 exit 1
             }
 
@@ -363,25 +363,25 @@ if ($running.Count -gt 0 -or $mutexActive) {
             }
 
             if ($running.Count -gt 0) {
-                Write-Host 'Процесс MailChecker всё ещё работает:' -ForegroundColor Yellow
+                Write-Host 'Mail Checker is still running:' -ForegroundColor Yellow
                 Write-Host (Format-ProcessSummary -Processes $running)
             }
             else {
-                Write-Host 'Экземпляр MailChecker всё ещё активен (мьютекс занят).' -ForegroundColor Yellow
+                Write-Host 'Mail Checker still holds the single-instance mutex.' -ForegroundColor Yellow
             }
         }
     }
     else {
-        Write-Host 'Работающий экземпляр MailChecker штатно завершён.' -ForegroundColor Green
+        Write-Host 'Mail Checker closed successfully.' -ForegroundColor Green
     }
 }
 
-# 2. Подготовка каталога программы и проверка, что целевой EXE не занят
+# 2. Prepare the installation folder and check whether the target file is in use.
 [System.IO.Directory]::CreateDirectory($resolvedInstallDir) | Out-Null
 
 $runningBeforeCopy = Get-CurrentSessionMailCheckerProcesses
 if ($runningBeforeCopy.Count -gt 0 -or (Test-MailCheckerMutexExists)) {
-    Write-Host 'Обнаружен работающий процесс MailChecker перед копированием. Замена отменена.' -ForegroundColor Red
+    Write-Host 'Mail Checker started before the copy could begin. Update canceled.' -ForegroundColor Red
     if ($runningBeforeCopy.Count -gt 0) {
         Write-Host (Format-ProcessSummary -Processes $runningBeforeCopy)
     }
@@ -390,12 +390,12 @@ if ($runningBeforeCopy.Count -gt 0 -or (Test-MailCheckerMutexExists)) {
 
 if (Test-Path -LiteralPath $targetExe -PathType Leaf) {
     if (-not (Test-FileExclusiveWriteAccess -Path $targetExe)) {
-        Write-Host "Файл $targetExe занят другим процессом. Обновление отменено без перезаписи." -ForegroundColor Red
+        Write-Host "Another process is using $targetExe. Update canceled without replacing the file." -ForegroundColor Red
         exit 1
     }
 }
 
-# 3. Безопасная замена одного EXE через временный файл с откатом при сбое
+# 3. Replace the executable using a temporary file and roll back on failure.
 $tempExe = Join-Path $resolvedInstallDir ('MailChecker.exe.new.' + [Guid]::NewGuid().ToString('N'))
 $backupExe = Join-Path $resolvedInstallDir ('MailChecker.exe.bak.' + [Guid]::NewGuid().ToString('N'))
 $movedExistingToBackup = $false
@@ -421,7 +421,7 @@ catch {
         Move-Item -LiteralPath $backupExe -Destination $targetExe -Force -ErrorAction SilentlyContinue
     }
 
-    Write-Host "Ошибка: не удалось обновить ${targetExe}: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "Could not update ${targetExe}: $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }
 finally {
@@ -430,7 +430,7 @@ finally {
     }
 }
 
-# 4. Если автозапуск уже был включён в HKCU Run, обновляем путь на новый EXE с --minimized (выключенный не включаем)
+# 4. Update the HKCU Run path only if launch at login is already enabled.
 $autoStartUpdated = Sync-AutoStartIfAlreadyEnabled -TargetExePath $targetExe
 
 $versionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($targetExe)
@@ -440,26 +440,26 @@ if ([string]::IsNullOrWhiteSpace($versionText)) {
 }
 
 Write-Host ''
-Write-Host 'MailChecker успешно установлен/обновлён.' -ForegroundColor Green
-Write-Host "  Программа: $targetExe"
+Write-Host 'Mail Checker installation complete.' -ForegroundColor Green
+Write-Host "  Program:   $targetExe"
 if (-not [string]::IsNullOrWhiteSpace($versionText)) {
-    Write-Host "  Версия:    $versionText"
+    Write-Host "  Version:   $versionText"
 }
-Write-Host "  Данные:    $dataDir (settings.json, logs, WebView2 — без изменений)"
-Write-Host '  Пароли:    Windows Credential Manager (MailChecker:mailbox:* — без изменений)'
+Write-Host "  Data:      $dataDir (settings.json, logs and WebView2 unchanged)"
+Write-Host '  Passwords: Windows Credential Manager (MailChecker:mailbox:* unchanged)'
 if ($autoStartUpdated) {
-    Write-Host "  Автозапуск HKCU Run обновлён на: `"$targetExe`" --minimized" -ForegroundColor Cyan
+    Write-Host "  Updated HKCU Run entry: `"$targetExe`" --minimized" -ForegroundColor Cyan
 }
 
 $legacyExeInDataDir = Join-Path $dataDir 'MailChecker.exe'
 if (Test-Path -LiteralPath $legacyExeInDataDir -PathType Leaf) {
     Write-Host ''
-    Write-Host "Примечание: в каталоге данных осталась старая копия EXE ($legacyExeInDataDir)." -ForegroundColor Yellow
-    Write-Host 'Она не удалялась автоматически — при желании удалите её вручную после проверки работы новой версии.' -ForegroundColor Yellow
+    Write-Host "An older executable remains in the data folder ($legacyExeInDataDir)." -ForegroundColor Yellow
+    Write-Host 'You can remove it manually after verifying that the new version works.' -ForegroundColor Yellow
 }
 
 if (-not $NoLaunch) {
     Write-Host ''
-    Write-Host 'Запуск установленного MailChecker...' -ForegroundColor Cyan
+    Write-Host 'Starting Mail Checker...' -ForegroundColor Cyan
     Start-Process -FilePath $targetExe -WorkingDirectory $resolvedInstallDir
 }

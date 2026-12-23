@@ -36,6 +36,6 @@
   </ItemGroup>
 
   <Target Name="NotifyIfWebDistMissing" BeforeTargets="BeforeBuild" Condition="!Exists('..\MailChecker.Web\dist\index.html')">
-    <Message Importance="High" Text="MailChecker: сборка фронтенда не найдена (..\MailChecker.Web\dist\index.html). Перед сборкой MailChecker.App выполните «npm run build» в src/MailChecker.Web." />
+    <Message Importance="High" Text="MailChecker: frontend build not found (..\MailChecker.Web\dist\index.html). Run 'npm run build' in src/MailChecker.Web before building MailChecker.App." />
   </Target>
 </Project>

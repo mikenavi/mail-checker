@@ -1,26 +1,26 @@
-# MailChecker для Linux (GTK 3 + WebKitGTK)
+# Mail Checker for Linux (GTK 3 + WebKitGTK)
 
-Linux-хост (`src/MailChecker.Linux`) использует общую бизнес-логику `MailChecker.Core` (.NET 10, MailKit IMAP TLS/IDLE), общий интерфейс настроек `MailChecker.Web` (React + shadcn/ui, темы, EN/RU) и общий IPC-мост `WebViewBridge`. Платформенный слой изолирован в `MailChecker.Linux` без изменения Windows-сборки и Windows-релизного сценария.
+The Linux host (`src/MailChecker.Linux`) shares the `MailChecker.Core` business logic (.NET 10, MailKit IMAP TLS/IDLE), the `MailChecker.Web` settings interface (React + shadcn/ui, themes, EN/RU), and the `WebViewBridge` IPC bridge. The platform layer is isolated in `MailChecker.Linux` without changing the Windows build or Windows release workflow.
 
-## Зависимости
+## Dependencies
 
-### Для сборки (`linux-x64`)
+### Build Requirements (`linux-x64`)
 
 - **.NET 10 SDK** (`dotnet`)
-- **Node.js 22+** и `npm` (для сборки фронтенда `src/MailChecker.Web/dist`, который встраивается в сборку как `EmbeddedResource`)
+- **Node.js 22+** and `npm` (to build the `src/MailChecker.Web/dist` frontend, which is embedded into the assembly as an `EmbeddedResource`)
 
-### Для запуска на Linux
+### Linux Runtime Requirements
 
-Приложение использует минимальный нативный стек через динамическую загрузку системных библиотек (без дополнительных NuGet-зависимостей в `MailChecker.Linux`):
+The application uses a minimal native stack via dynamic loading of system libraries (no extra NuGet dependencies in `MailChecker.Linux`):
 
 - **GTK 3** (`libgtk-3.so.0`, `libgdk-3.so.0`, `libgdk_pixbuf-2.0.so.0`, `libglib-2.0.so.0`, `libgobject-2.0.so.0`, `libgio-2.0.so.0`)
-- **WebKit2GTK** (`libwebkit2gtk-4.1.so.0`, с автоматическим откатом на `libwebkit2gtk-4.0.so.37` и соответствующий `libjavascriptcoregtk`)
-- **libsecret** (`libsecret-1.so.0`) и запущенная служба **Freedesktop Secret Service** (например, `gnome-keyring-daemon` или KWallet с включённым Secret Service API)
-- **URL-открыватель браузера**: `xdg-open` (из `xdg-utils`) или `gio`
-- **Опционально для звука уведомлений**: `canberra-gtk-play`, `pw-play`, `paplay` или `aplay` (при их отсутствии уведомления продолжают работать без сбоев)
-- **Опционально для .NET framework-dependent запуска**: **.NET 10 Runtime** (или соберите с `--self-contained`, чтобы включить рантайм в поставку)
+- **WebKit2GTK** (`libwebkit2gtk-4.1.so.0`, with automatic fallback to `libwebkit2gtk-4.0.so.37` and the matching `libjavascriptcoregtk`)
+- **libsecret** (`libsecret-1.so.0`) and a running **Freedesktop Secret Service** daemon (for example, `gnome-keyring-daemon` or KWallet with the Secret Service API enabled)
+- **Browser URL launcher**: `xdg-open` (from `xdg-utils`) or `gio`
+- **Optional for notification sounds**: `canberra-gtk-play`, `pw-play`, `paplay`, or `aplay` (if none are installed, notifications continue working cleanly)
+- **Optional for framework-dependent .NET execution**: **.NET 10 Runtime** (or build with `--self-contained` to bundle the runtime)
 
-Примеры команд установки системных пакетов (скрипт сборки сам пакеты не устанавливает):
+Example commands for installing system packages (the build script itself does not install system packages):
 
 - **Debian / Ubuntu**:
   ```bash
@@ -35,74 +35,74 @@ Linux-хост (`src/MailChecker.Linux`) использует общую биз�
   sudo pacman -S gtk3 webkit2gtk-4.1 libsecret xdg-utils
   ```
 
-Проверить наличие зависимостей без сборки и без установки пакетов:
+Check dependencies without building or installing packages:
 
 ```bash
 ./scripts/linux-build.sh --check-deps
 ```
 
-## Сборка и запуск (`linux-x64`)
+## Building and Running (`linux-x64`)
 
-### Быстрая воспроизводимая сборка
+### Quick Reproducible Build
 
 ```bash
 ./scripts/linux-build.sh
 ```
 
-Скрипт соберёт `src/MailChecker.Web`, выполнит `npm run typecheck` и `npm run build`, затем опубликует `MailChecker.Linux` в `publish/linux-x64/mailchecker`.
+The script builds `src/MailChecker.Web`, runs `npm run typecheck` and `npm run build`, and then publishes `MailChecker.Linux` to `publish/linux-x64/mailchecker`.
 
-Полезные опции скрипта:
+Useful script options:
 
-- `./scripts/linux-build.sh --self-contained` — автономная сборка `linux-x64` без необходимости устанавливать .NET 10 Runtime.
-- `./scripts/linux-build.sh --single-file` — публикация с `-p:PublishSingleFile=true`.
-- `./scripts/linux-build.sh --skip-web` — пропустить пересборку фронтенда, если `src/MailChecker.Web/dist/index.html` уже актуален.
-- `./scripts/linux-build.sh --run` — запустить собранный бинарник после сборки (дополнительные флаги передаются после `--`, например `./scripts/linux-build.sh --skip-web --run -- --minimized`).
-- `./scripts/linux-build.sh --install-user` — установить сборку в `~/.local/share/mailchecker/app`, создать симлинк `~/.local/bin/mailchecker` и пункт меню приложений `~/.local/share/applications/mailchecker.desktop` (с предварительной штатной остановкой запущенного экземпляра через `--exit`).
+- `./scripts/linux-build.sh --self-contained` — publish a self-contained `linux-x64` bundle that does not require installing the .NET 10 Runtime.
+- `./scripts/linux-build.sh --single-file` — publish with `-p:PublishSingleFile=true`.
+- `./scripts/linux-build.sh --skip-web` — skip rebuilding the frontend when `src/MailChecker.Web/dist/index.html` is already up to date.
+- `./scripts/linux-build.sh --run` — launch the built binary after publishing (pass application flags after `--`, for example `./scripts/linux-build.sh --skip-web --run -- --minimized`).
+- `./scripts/linux-build.sh --install-user` — install the published build into `~/.local/share/mailchecker/app`, create the `~/.local/bin/mailchecker` symlink, and create the desktop menu entry `~/.local/share/applications/mailchecker.desktop` (after gracefully stopping any running instance via `--exit`).
 
-### Аргументы командной строки
+### Command-Line Arguments
 
-- `--minimized` (или `/minimized`) — запуск в фоне без показа окна настроек (используется в записи автозапуска).
-- `--exit` (или `/exit`) — штатное завершение уже работающего экземпляра по локальному Unix-сокету с ожиданием освобождения блокировки.
-  - Код возврата `0`: экземпляр штатно завершён (или не был запущен).
-  - Код возврата `1`: сигнал отправлен, но процесс не завершился в отведённое время.
-  - Код возврата `2`: блокировка занята, но управляющий сокет недоступен.
-- Повторный запуск `mailchecker` без `--exit` активирует и выводит на передний план окно настроек уже работающего экземпляра.
-- Поддерживаются штатные POSIX-сигналы `SIGTERM` и `SIGINT`.
+- `--minimized` (or `/minimized`) — start in the background without showing the settings window (used in the autostart entry).
+- `--exit` (or `/exit`) — gracefully shut down an already running instance over the local Unix socket and wait for the lock to be released.
+  - Exit code `0`: the instance exited cleanly (or was not running).
+  - Exit code `1`: the exit command was sent, but the process did not terminate within the timeout.
+  - Exit code `2`: the lock is held, but the control socket is unavailable.
+- Launching `mailchecker` again without `--exit` activates and raises the settings window of the already running instance.
+- Standard POSIX signals `SIGTERM` and `SIGINT` are handled cleanly.
 
-## Пути XDG, автозапуск и безопасность
+## XDG Paths, Autostart, and Security
 
-- **Конфигурация (без паролей)**: `${XDG_CONFIG_HOME:-~/.config}/mailchecker/settings.json`
-- **Журналы (с очисткой секретов `SecretRedactor`)**: `${XDG_STATE_HOME:-~/.local/state}/mailchecker/logs/mailchecker.log`
-- **Пользовательский автозапуск**: `${XDG_CONFIG_HOME:-~/.config}/autostart/mailchecker.desktop`
-  - При переезде бинарника уже включённая запись автозапуска обновляется только основным экземпляром; выключенный автозапуск никогда не включается сам; второй экземпляр не изменяет запись.
-- **Локальный IPC одного экземпляра**: `${XDG_RUNTIME_DIR}/mailchecker/instance.lock` и `control.sock` (каталог `0700`, сокет `0600`; при отсутствии `XDG_RUNTIME_DIR` используется `~/.local/state/mailchecker/run`, а при превышении лимита длины пути Unix-сокета — короткий каталог в `/tmp/mailchecker-<user>`). Сокет принимает только фиксированные команды `ACTIVATE` и `EXIT` (до 64 байт) и никогда не отдаёт секреты.
-- **Пароли приложений**: хранятся **только** в Freedesktop Secret Service (`libsecret-1`, схема `org.mailchecker.MailboxPassword`, атрибуты `service=mailchecker` и `target=MailChecker:mailbox:<id>`). Plaintext fallback отсутствует: если связка ключей заблокирована или недоступна, сохранение/чтение возвращает понятную ошибку и ничего не записывает на диск.
-- **Изоляция WebKitGTK**:
-  - Используется эфемерный `WebKitWebContext` (без сохранения cookies/кэша/автозаполнения на диск).
-  - Фронтенд отдаётся только из встроенных ресурсов по собственной схеме `mailchecker://app.mailchecker.local/index.html` без локального HTTP-сервера.
-  - Заблокированы внешние навигации, всплывающие окна, загрузки, запросы разрешений, DevTools и контекстное меню вне полей ввода; в `index.html` встроен строгий CSP (`default-src 'none'; connect-src 'none'; ...`).
-  - Входящие IPC-сообщения `window.webkit.messageHandlers.mailchecker` принимаются только с доверенного origin `mailchecker://app.mailchecker.local/`.
-  - Ссылки веб-почты проходят проверку `WebUrlValidator` (`http://` и `https://`) и открываются в системном браузере через `xdg-open` / `gio open` без вызова оболочки.
+- **Configuration (no passwords)**: `${XDG_CONFIG_HOME:-~/.config}/mailchecker/settings.json`
+- **Logs (scrubbed with `SecretRedactor`)**: `${XDG_STATE_HOME:-~/.local/state}/mailchecker/logs/mailchecker.log`
+- **User autostart**: `${XDG_CONFIG_HOME:-~/.config}/autostart/mailchecker.desktop`
+  - When the binary is moved, an already enabled autostart entry is updated only by the primary instance; a disabled autostart setting is never enabled automatically, and a secondary instance never modifies the entry.
+- **Single-instance local IPC**: `${XDG_RUNTIME_DIR}/mailchecker/instance.lock` and `control.sock` (`0700` directory, `0600` socket; falls back to `~/.local/state/mailchecker/run` when `XDG_RUNTIME_DIR` is unset, or a short `/tmp/mailchecker-<user>` directory if the Unix socket path length limit would be exceeded). The socket accepts only the fixed commands `ACTIVATE` and `EXIT` (up to 64 bytes) and never returns secrets.
+- **App passwords**: stored **only** in Freedesktop Secret Service (`libsecret-1`, schema `org.mailchecker.MailboxPassword`, attributes `service=mailchecker` and `target=MailChecker:mailbox:<id>`). There is no plaintext fallback: if the keyring is locked or unavailable, saving or reading returns a clear error and writes nothing to disk.
+- **WebKitGTK isolation**:
+  - Uses an ephemeral `WebKitWebContext` (no cookies, cache, or autofill persisted to disk).
+  - The frontend is served exclusively from embedded resources over the custom scheme `mailchecker://app.mailchecker.local/index.html` with no local HTTP server.
+  - External navigations, popups, downloads, permission requests, DevTools, and context menus outside text inputs are blocked; `index.html` embeds a strict CSP (`default-src 'none'; connect-src 'none'; ...`).
+  - Incoming `window.webkit.messageHandlers.mailchecker` IPC messages are accepted only from the trusted origin `mailchecker://app.mailchecker.local/`.
+  - Webmail URLs are validated by `WebUrlValidator` (`http://` and `https://`) and opened in the system browser via `xdg-open` / `gio open` without invoking a shell.
 
-## Поведение системного трея по окружениям рабочего стола
+## System Tray Behavior Across Desktop Environments
 
-1. **KDE Plasma (X11 и Wayland), XFCE (StatusNotifier), LXQt, Waybar / Sway / Hyprland**:
-   - Используется `org.kde.StatusNotifierItem` (`/StatusNotifierItem`) + `com.canonical.dbusmenu` (`/MenuBar`) с динамическим рендерингом прозрачной иконки птицы-оригами (белая в обычном состоянии, красная при ошибке) и точкой непрочитанных внизу справа (оранжевая при 1–9, красная при 10+, отсутствует при 0).
-   - **ЛКМ (`Activate`)**: открывает список ящиков (на X11 нативное `GtkMenu`, на Wayland компактное всплывающее окно GTK, закрывающееся по клику, Escape или потере фокуса).
-   - **СКМ (`SecondaryActivate`)**: открывает первый по порядку активный ящик с непрочитанными письмами и ссылкой веб-почты; если такого нет, открывает список ящиков.
-   - **ПКМ (`Menu` / `ContextMenu`)**: открывает служебное меню (`Check now`, `Manage mailboxes…`, `Sound & notifications`, `Launch on login`, `Menu size`, `Language`, `Theme` (`Black`, `White`, `Dark`), `Exit`) плюс подменю `Mailboxes` в качестве страховки.
-2. **GNOME / Ubuntu (с расширением AppIndicator / KStatusNotifierItem)**:
-   - Расширение GNOME обычно открывает `com.canonical.dbusmenu` на любой клик вместо вызова `Activate`, поэтому при обнаружении GNOME/Ubuntu/Unity/Pantheon/Budgie список ящиков автоматически размещается прямо в верхней части `DBusMenu` над служебными командами. СКМ (`SecondaryActivate`) работает там, где расширение его пробрасывает.
-3. **Минимальные X11-окружения без `StatusNotifierWatcher` (i3, Openbox, Awesome и др.)**:
-   - Автоматически включается резервный `GtkStatusIcon` (и сразу скрывается при появлении `StatusNotifierWatcher`, без дублирования иконок). Поддерживает ЛКМ (список ящиков), СКМ (первый непрочитанный) и ПКМ (служебное меню).
-4. **Сессия без системного трея (например, базовый GNOME без расширения AppIndicator)**:
-   - Через короткую паузу определения трея (~1,5 с) приложение переключается в резервный режим без трея: открывает окно настроек (если не передан `--minimized`), показывает информационную полосу и кнопку «Выход» / «Quit» (а также `Ctrl+Q`) прямо в окне. Закрытие окна в этом режиме штатно завершает приложение вместо скрытия в недоступный фон. Повторный запуск `mailchecker` из меню приложений или терминала всегда возвращает окно настроек.
+1. **KDE Plasma (X11 and Wayland), XFCE (StatusNotifier), LXQt, Waybar / Sway / Hyprland**:
+   - Uses `org.kde.StatusNotifierItem` (`/StatusNotifierItem`) + `com.canonical.dbusmenu` (`/MenuBar`) with a dynamically rendered transparent origami-bird icon (white normally, red on error) and an unread dot in the bottom-right corner (orange for 1–9, red for 10+, hidden at 0).
+   - **Left click (`Activate`)**: opens the mailbox list (native `GtkMenu` on X11; compact GTK popup window on Wayland that closes on click, `Escape`, or focus loss).
+   - **Middle click (`SecondaryActivate`)**: opens the first enabled mailbox in order with unread mail and a webmail URL; if none matches, opens the mailbox list.
+   - **Right click (`Menu` / `ContextMenu`)**: opens the utility menu (`Check now`, `Manage mailboxes…`, `Sound & notifications`, `Launch on login`, `Menu size`, `Language`, `Theme` (`Black`, `White`, `Dark`), `Exit`) plus a `Mailboxes` submenu as a fallback.
+2. **GNOME / Ubuntu (with AppIndicator / KStatusNotifierItem extension)**:
+   - The GNOME extension typically opens `com.canonical.dbusmenu` on any click instead of calling `Activate`, so when GNOME, Ubuntu, Unity, Pantheon, or Budgie is detected, the mailbox list is automatically placed at the top of `DBusMenu` above the utility actions. Middle click (`SecondaryActivate`) works wherever the extension forwards it.
+3. **Minimal X11 environments without `StatusNotifierWatcher` (i3, Openbox, Awesome, etc.)**:
+   - Automatically enables the `GtkStatusIcon` fallback (and hides it immediately if `StatusNotifierWatcher` appears, preventing duplicate icons). Supports left click (mailbox list), middle click (first unread mailbox), and right click (utility menu).
+4. **Sessions without a system tray (for example, stock GNOME without the AppIndicator extension)**:
+   - After a brief tray detection timeout (~1.5 s), the application switches to trayless fallback mode: it opens the settings window (unless `--minimized` was passed) and shows an informational banner along with a **Quit** button (and `Ctrl+Q`) directly in the window. Closing the window in this mode exits the application cleanly instead of hiding it into an unreachable background state. Launching `mailchecker` again from the application menu or terminal always brings back the settings window.
 
-## Известные ограничения
+## Known Limitations
 
-- В чистых Wayland-композиторах без `StatusNotifierWatcher` (например, GNOME без расширения AppIndicator) значок трея не отображается на уровне протокола окружения: в этом случае используется резервный оконный режим с доступом к проверке, ящикам, настройкам и выходу.
-- На Wayland позиционирование всплывающего окна списка ящиков по точным экранным координатам ограничено самим протоколом Wayland (композитор сам выбирает позицию toplevel-окна); на X11 используется нативное `GtkMenu` у курсора.
-- Если в системе не установлен `libwebkit2gtk-4.1-0` (или `4.0`), окно настроек показывает нативный резервный экран GTK с инструкцией по установке пакета и кнопками «Повторить» / «Выйти», при этом фоновая проверка IMAP и трей продолжают работать.
-- Если в системе нет запущенного Secret Service (например, минимальный WM без `gnome-keyring-daemon` или KWallet), сохранение и чтение паролей намеренно блокируется без отката на открытый файл.
-- Кликабельность системных уведомлений (`ActionInvoked` -> открытие веб-почты) зависит от поддержки действий демоном уведомлений конкретного окружения (поддерживается в GNOME Shell, KDE Plasma, dunst, mako, XFCE notifyd).
-- Настройки размера меню трея (`Small` / `Medium` / `Large`) применяются к нативным GTK-меню и всплывающему окну списка; внешний вид системного `DBusMenu` рендерится самой панелью рабочего стола.
+- In pure Wayland compositors without `StatusNotifierWatcher` (such as stock GNOME without the AppIndicator extension), the desktop protocol does not expose a tray icon; the app falls back to windowed mode with access to checking, mailboxes, settings, and exiting.
+- On Wayland, positioning the mailbox list popup at exact screen coordinates is restricted by the Wayland protocol itself (the compositor chooses the toplevel window position); on X11, a native `GtkMenu` opens at the cursor.
+- If `libwebkit2gtk-4.1-0` (or `4.0`) is not installed, the settings window displays a native GTK fallback screen with package installation instructions and **Retry** / **Exit Mail Checker** buttons while background IMAP checking and the system tray continue working.
+- If no Secret Service daemon is running (for example, a minimal window manager without `gnome-keyring-daemon` or KWallet), saving and reading passwords is intentionally blocked with no plaintext file fallback.
+- Whether clicking a system notification opens webmail (`ActionInvoked`) depends on notification action support in the desktop environment's notification daemon (supported in GNOME Shell, KDE Plasma, dunst, mako, and XFCE notifyd).
+- The tray menu size setting (`Small` / `Medium` / `Large`) applies to native GTK menus and the mailbox list popup; the appearance of the system `DBusMenu` is rendered by the desktop panel itself.

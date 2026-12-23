@@ -1,155 +1,154 @@
-# Почтовая чекалка для Windows и Linux (.NET 10 + WebView2 / WebKitGTK)
+# Mail Checker for Windows and Linux (.NET 10 + WebView2 / WebKitGTK)
 
 [![Download latest release](https://img.shields.io/badge/Download-latest%20release-2ea44f?style=for-the-badge&logo=github)](https://github.com/mikenavi/mail-checker/releases/latest)
 
-Автономная настольная утилита в системном трее Windows и Linux для фоновой проверки нескольких почтовых ящиков одновременно — **Gmail**, **Яндекс Почта**, **Mail.ru**, **Рамблер** и любых других IMAP-серверов — без открытого браузера и без OAuth.
+Mail Checker monitors multiple IMAP accounts from the Windows or Linux system tray. It works with **Gmail**, **Yandex Mail**, **Mail.ru**, **Rambler**, and custom IMAP servers. Sign in with an app password and check mail even when your browser is closed.
 
-> Для Linux (GTK 3 + WebKitGTK, StatusNotifierItem / DBusMenu, Secret Service, пути XDG, скрипт сборки `linux-x64` и ограничения окружений) см. [docs/LINUX.md](docs/LINUX.md). Windows-сборка и релизный сценарий ниже сохранены без изменений.
+> **Linux users:** See the [Linux guide](docs/LINUX.md) for build instructions, dependencies, and desktop compatibility.
 
-## Скачивание и установка (Windows 10/11)
+## Download and Installation (Windows 10/11)
 
-Готовые сборки публикуются на странице [**GitHub Releases**](https://github.com/mikenavi/mail-checker/releases/latest) автоматически через GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) по тегам `v*`.
+Prebuilt binaries are published automatically on [**GitHub Releases**](https://github.com/mikenavi/mail-checker/releases/latest) via GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) on `v*` tags.
 
-### Что входит в релиз
+### What's Included in a Release
 
-| Файл | Назначение |
+| File | Description |
 | --- | --- |
-| `MailChecker.exe` | Компактная однофайловая сборка (**framework-dependent**, `win-x64`). Требует установленный **.NET 10 Desktop Runtime (x64)**. |
-| `MailChecker-Standalone.exe` | Автономная однофайловая сборка (**self-contained**, `win-x64`). Включает среду выполнения .NET 10 внутри и **не требует** установки .NET. |
-| `SHA256SUMS` | Контрольные суммы SHA-256 файлов релиза. |
-| `THIRD_PARTY_NOTICES.md` | Полные лицензии и уведомления о правах всех распространяемых сторонних пакетов (npm, NuGet, WebView2 SDK и .NET 10). |
-| `LICENSE` | Лицензия MailChecker (MIT). |
+| `MailChecker.exe` | Compact single-file build (**framework-dependent**, `win-x64`). Requires **.NET 10 Desktop Runtime (x64)** to be installed. |
+| `MailChecker-Standalone.exe` | Standalone single-file build (**self-contained**, `win-x64`). Bundles the .NET 10 runtime and **does not require** installing .NET. |
+| `SHA256SUMS` | SHA-256 checksums for the release files. |
+| `THIRD_PARTY_NOTICES.md` | Full licenses and copyright notices for all redistributed third-party packages (npm, NuGet, WebView2 SDK, and .NET 10). |
+| `LICENSE` | Mail Checker license (MIT). |
 
-### Установка и запуск
+### Installation and Running
 
-Оба файла — переносимые однофайловые сборки. **`MailChecker-Standalone.exe` полностью работоспособен под своим именем файла** (однофайловый пакет .NET, встроенные ресурсы интерфейса, мьютекс единственного экземпляра, `--exit` и автозапуск не зависят от имени EXE) — его можно запускать напрямую как `MailChecker-Standalone.exe` или установить/переименовать в `MailChecker.exe`.
+Both executables are portable single-file builds. **`MailChecker-Standalone.exe` works out of the box under its own filename** (the .NET single-file bundle, embedded UI assets, single-instance mutex, `--exit`, and autostart do not depend on the EXE filename) — you can run it directly as `MailChecker-Standalone.exe` or install/rename it to `MailChecker.exe`.
 
-1. **Простой запуск или ручная установка** (без скриптов):
-   - Скачайте `MailChecker.exe` (если установлен .NET 10 Desktop Runtime x64) или `MailChecker-Standalone.exe` (если .NET 10 не установлен).
-   - Вы можете запускать файл из любой постоянной папки. Рекомендуемый путь для постоянной установки — `%LocalAppData%\Programs\MailChecker\MailChecker.exe` (можно переименовать скачанный `MailChecker-Standalone.exe` в `MailChecker.exe` или оставить как `MailChecker-Standalone.exe`).
-   - При включении автозапуска в `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` записывается фактический путь запущенного файла (например, `...\MailChecker-Standalone.exe` или `...\MailChecker.exe`) с аргументом `--minimized`. Если переместить файл и запустить основной экземпляр с нового пути, уже включённый автозапуск обновится автоматически.
-   - **Обновление вручную**: закройте запущенный MailChecker через правый клик по значку в трее → «Выход» / «Exit» (или выполните `MailChecker-Standalone.exe --exit` / `MailChecker.exe --exit`), затем замените EXE. Данные в `%LocalAppData%\MailChecker` (`settings.json`, `logs\`, `WebView2\`) и пароли приложений в Windows Credential Manager (`MailChecker:mailbox:*`) сохраняются.
-2. **Установка и обновление через скрипт** (если клонирован репозиторий):
+1. **Direct launch or manual installation** (no scripts):
+   - Download `MailChecker.exe` (if **.NET 10 Desktop Runtime x64** is already installed) or `MailChecker-Standalone.exe` (if .NET 10 is not installed).
+   - You can run the file from any permanent folder. The recommended location for a permanent installation is `%LocalAppData%\Programs\MailChecker\MailChecker.exe` (you can rename the downloaded `MailChecker-Standalone.exe` to `MailChecker.exe` or keep it as `MailChecker-Standalone.exe`).
+   - When startup launch is enabled, `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` records the actual path of the running executable (for example, `...\MailChecker-Standalone.exe` or `...\MailChecker.exe`) with the `--minimized` argument. If you move the executable and launch the primary instance from the new path, an already enabled autostart entry updates automatically.
+   - **Manual updates**: close the running Mail Checker instance by right-clicking the tray icon → **Exit** (or run `MailChecker-Standalone.exe --exit` / `MailChecker.exe --exit`), then replace the EXE. Data in `%LocalAppData%\MailChecker` (`settings.json`, `logs\`, `WebView2\`) and app passwords in Windows Credential Manager (`MailChecker:mailbox:*`) are preserved.
+2. **Installing and updating via script** (when cloning the repository):
    ```powershell
-   # Для framework-dependent MailChecker.exe:
+   # For framework-dependent MailChecker.exe:
    powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker.exe
 
-   # Для автономного MailChecker-Standalone.exe (установит в %LocalAppData%\Programs\MailChecker\MailChecker.exe):
+   # For self-contained MailChecker-Standalone.exe (installs to %LocalAppData%\Programs\MailChecker\MailChecker.exe):
    powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker-Standalone.exe
    ```
-   Скрипт безопасно завершит уже запущенный экземпляр (включая `MailChecker-Standalone.exe`) через `--exit`, скопирует файл в `%LocalAppData%\Programs\MailChecker\MailChecker.exe` и обновит уже включённый автозапуск.
+   The script gracefully stops any running instance (including `MailChecker-Standalone.exe`) via `--exit`, copies the file to `%LocalAppData%\Programs\MailChecker\MailChecker.exe`, and updates an already enabled autostart entry.
 
-### Проверка контрольной суммы (`SHA256SUMS`)
+### Verifying Checksums (`SHA256SUMS`)
 
-Перед запуском рекомендуется проверить целостность скачанного файла в PowerShell и сравнить хеш с соответствующей строкой из `SHA256SUMS`:
+Before running, verify the integrity of the downloaded file in PowerShell and compare the hash with the matching line in `SHA256SUMS`:
 
 ```powershell
 Get-FileHash .\MailChecker-Standalone.exe -Algorithm SHA256
-# или для компактной сборки:
+# or for the compact build:
 Get-FileHash .\MailChecker.exe -Algorithm SHA256
 ```
 
 ### Microsoft Edge WebView2 Runtime
 
-Ни `MailChecker.exe`, ни `MailChecker-Standalone.exe` **не включают** сам браузерный движок **Microsoft Edge WebView2 Runtime** (внутри встроен только загрузчик `WebView2Loader.dll`). В **Windows 11** и большинстве актуальных систем **Windows 10** Evergreen WebView2 Runtime уже предустановлен. Если его нет, фоновая проверка почты и меню системного трея всё равно продолжат работать, а при открытии окна настроек появится резервный экран со ссылкой на официальную загрузку Microsoft Edge WebView2 Runtime (Evergreen).
+Neither `MailChecker.exe` nor `MailChecker-Standalone.exe` **bundles** the **Microsoft Edge WebView2 Runtime** browser engine itself (only the `WebView2Loader.dll` loader is embedded). On **Windows 11** and most up-to-date **Windows 10** systems, the Evergreen WebView2 Runtime is already preinstalled. If it is missing, background mail checking and the system tray menu continue working, and opening the settings window displays a fallback screen with a link to the official Microsoft Edge WebView2 Runtime (Evergreen) download.
 
-### Неподписанные EXE и предупреждение Windows SmartScreen
+### Unsigned Executables and Windows SmartScreen
 
-Релизные `MailChecker.exe` и `MailChecker-Standalone.exe` **не подписаны цифровой подписью (Authenticode)**, поэтому при первом запуске Windows Defender SmartScreen может показать предупреждение «Windows защитила ваш компьютер» (*Windows protected your PC*).
+Release `MailChecker.exe` and `MailChecker-Standalone.exe` binaries are **not digitally signed (Authenticode)**, so Windows Defender SmartScreen may display a *"Windows protected your PC"* warning on first launch.
 
-- Релизные файлы собираются автоматически в GitHub Actions из исходного кода этого репозитория; для проверки используйте `SHA256SUMS` или соберите EXE локально из исходников по инструкции ниже.
+- Release files are built automatically in GitHub Actions from this repository's source code; verify them with `SHA256SUMS` or build the EXE locally from source using the instructions below.
 
-## Возможности
+## Features
 
-- **Работа в системном трее (`NotifyIcon`)**:
-  - Прозрачная иконка птицы-оригами без цифр: белая в обычном состоянии и красная при ошибке; точка внизу справа показывает непрочитанные письма (оранжевая при 1–9, красная при 10+, отсутствует при 0) независимо от ошибки.
-  - Компактная подсказка (tooltip) на самом значке в трее с общей сводкой и ящиками с новыми письмами.
-  - Левый клик сразу открывает список ящиков со счётчиками (без всплывающих подсказок при наведении на пункты списка). Повторный клик закрывает список. Выберите ящик, чтобы открыть его в браузере.
-  - Средняя кнопка мыши (нажатие колёсика) открывает первый по порядку ящик с непрочитанными письмами и ссылкой на веб-почту. Если такого ящика нет, открывается список.
-  - Правый клик открывает служебное меню. Окно настроек доступно через «Manage mailboxes…» / «Настройка ящиков…», там же доступны переключение размера меню (`Menu size` / `Размер меню`: `Small` / `Medium` / `Large` — «Маленький» / «Средний» / «Большой», по умолчанию «Маленький», включая старые конфиги, сохраняется сразу в `settings.json`) и переключение языка (`Language` / `Язык`).
-  - Ручная проверка («Check now» / «Проверить сейчас»), быстрое переключение звука/уведомлений, настройка автозапуска с Windows и корректный выход (включая штатное завершение по `--exit`).
-- **Поставка в один EXE (`v1.2.0`) и разделение программы и данных**:
-  - Два однофайловых `win-x64` варианта со встроенной статической многоразмерной иконкой птицы-оригами и явной версией `1.2.0`, без установщика и автообновлений: компактный framework-dependent `MailChecker.exe` (требует .NET 10 Desktop Runtime) и автономный self-contained `MailChecker-Standalone.exe` (включает .NET 10 внутри).
-  - Рекомендуемый каталог установки программы — `%LocalAppData%\Programs\MailChecker\MailChecker.exe` (при этом `MailChecker-Standalone.exe` также можно запускать напрямую под своим именем файла), а пользовательские данные остаются отдельно в `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`) и **Windows Credential Manager** (`MailChecker:mailbox:<id>`).
-  - При переезде EXE уже включённая запись автозапуска `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` автоматически обновляется основным экземпляром на актуальный путь с `--minimized`; выключенный автозапуск никогда не включается сам, а второй экземпляр не может перехватить запись реестра.
-- **Три темы настроек (WebView2 + React + shadcn/ui) и полная локализация (EN / RU)**:
-  - В списке «Тема» рядом с языком и в меню трея можно выбрать чёрную (по умолчанию), белую или тёмную тему с тёплым серым фоном. Выбор сохраняется после перезапуска.
-  - Поддержка двух языков: **English** (по умолчанию, включая старые `settings.json` без поля `language`) и **Русский**.
-  - Мгновенное переключение языка без перезапуска через компактный селектор в нижней панели настроек (корректно работает и при `800×540`) или в служебном меню трея с полной синхронизацией WebView2, заголовка окна, fallback-экрана, трея, уведомлений, валидации и активных статусов/ошибок IMAP. Пользовательские названия ящиков не переводятся.
-  - Современный интерфейс на компонентах `shadcn/ui` и иконках `lucide-react`, корректно работающий даже в маленьком окне `800×540`: при открытии окна показывается компактный обзор почты (непрочитанные с быстрым открытием, ошибки с деталями и временем последней проверки, спокойное состояние без новых писем), редактор открывается щелчком по строке ящика, через «Настройки» или «Добавить» с защитой несохранённых правок, почта открывается двойным щелчком по строке или клавишей Enter, у каждого ящика есть меню «⋮» (настроить, проверить, переместить выше/ниже, удалить), а порядок ящиков можно менять перетаскиванием или через меню.
-  - Тёмная системная рамка и заголовок окна через Windows DWM.
-  - Фронтенд встраивается в бинарник как `EmbeddedResource` и раздаётся напрямую через `WebResourceRequested` по виртуальному HTTPS-origin без запуска локального HTTP-сервера.
-- **Фоновая проверка IMAP TLS без браузера**:
-  - Поддержка **IMAP IDLE** (мгновенное обновление при поступлении или прочтении писем) с периодическим резервным опросом и автоматическим переподключением с экспоненциальной задержкой (backoff).
-  - При первых двух неудачных фоновых проверках сохраняется последний известный счётчик и показывается «Переподключение…». После третьей подряд отображается ошибка. Ошибки входа и результат ручного теста подключения видны сразу.
-  - Полная изоляция ящиков: ошибка сети или авторизации в одном аккаунте не мешает проверке остальных.
-  - Безопасное чтение счётчика непрочитанных (`STATUS UNSEEN` / `ReadOnly`) без изменения флагов писем.
-- **Несколько Gmail, Яндексов, Mail.ru и других IMAP одновременно**:
-  - Встроенные пресеты серверов (`imap.gmail.com`, `imap.yandex.ru`, `imap.mail.ru`, `imap.rambler.ru`, «Другой IMAP») с автоматической нумерацией новых аккаунтов.
-  - Индивидуальная настраиваемая ссылка веб-почты для каждого ящика (кнопка «По логину» подставляет `?authuser=...` для Gmail и `?x-email=...` для Mail.ru).
-  - Проверка подключения прямо в форме настройки до сохранения.
-- **Уведомления и тихий режим**:
-  - Системные уведомления Windows и звуковой сигнал только при **увеличении** числа непрочитанных (без ложного всплеска при первом запуске и после временных обрывов сети).
-  - Клик по уведомлению открывает соответствующий ящик в системном браузере.
-  - Отключение уведомлений индивидуально по каждому ящику и глобально.
-- **Безопасность**:
-  - Пароли приложений хранятся **только** в **Windows Credential Manager** (`MailChecker:mailbox:<id>`) и никогда не передаются обратно в WebView2 UI; при смене логина или IMAP-хоста сохранённый пароль не переиспользуется.
-  - В `%LocalAppData%\MailChecker\settings.json` сохраняются только несекретные параметры (структурно без поля пароля).
-  - Локальный лог `%LocalAppData%\MailChecker\logs\mailchecker.log` очищается от секретов и команд авторизации через `SecretRedactor`.
-  - В WebView2 включён строгий CSP, заблокированы внешние сетевые запросы, навигация, всплывающие окна, загрузки, разрешения и host objects; проверяется источник IPC; отключены автозаполнение и автосохранение паролей; профиль WebView2 изолирован в `%LocalAppData%\MailChecker\WebView2`.
-  - При открытии веб-почты разрешены только валидные `http://` и `https://` ссылки (проверка через `WebUrlValidator`), открытие выполняется исключительно в системном браузере.
+- **System tray integration (`NotifyIcon`)**:
+  - Transparent origami-bird icon with no overlaid numbers: white in the normal state and red on error; a bottom-right dot indicates unread mail (orange for 1–9, red for 10+, hidden at 0) independently of errors.
+  - Compact tooltip on the tray icon showing an overall summary and mailboxes with unread messages.
+  - Left-clicking immediately opens the mailbox list with unread counts (without hover tooltips on list items). Clicking again closes the list. Select a mailbox to open it in your browser.
+  - Middle-clicking (pressing the scroll wheel) opens the first mailbox in order that has unread messages and a webmail URL. If none matches, it opens the mailbox list.
+  - Right-clicking opens the utility menu. The settings window is accessible via **Manage mailboxes…**, alongside menu size selection (**Menu size**: `Small` / `Medium` / `Large`, defaulting to `Small`, including for older configs, saved immediately to `settings.json`) and language selection (**Language**).
+  - Manual refresh (**Check now**), quick toggles for sound and notifications, Windows startup configuration, and clean shutdown (including graceful exit via `--exit`).
+- **Single-EXE distribution (`v1.2.0`) and separation of app and data**:
+  - Two single-file `win-x64` variants with an embedded multi-size static origami-bird icon and explicit version `1.2.0`, without an installer or auto-updater: compact framework-dependent `MailChecker.exe` (requires .NET 10 Desktop Runtime) and self-contained `MailChecker-Standalone.exe` (bundles .NET 10).
+  - The recommended installation path is `%LocalAppData%\Programs\MailChecker\MailChecker.exe` (while `MailChecker-Standalone.exe` can also be run directly under its own filename), and user data remains separate in `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`) and **Windows Credential Manager** (`MailChecker:mailbox:<id>`).
+  - When moving the EXE, an already enabled autostart entry at `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` is automatically updated by the primary instance to the current path with `--minimized`; a disabled autostart setting is never enabled automatically, and a secondary instance cannot hijack the registry entry.
+- **Three settings themes (WebView2 + React + shadcn/ui) and full localization (EN / RU)**:
+  - In the **Theme** selector next to the language picker and in the tray menu, choose **Black** (default), **White**, or **Dark** (warm gray background). The selection persists across restarts.
+  - Supports two languages: **English** (default, including legacy `settings.json` files without a `language` field) and **Russian**.
+  - Instant language switching without restarting via a compact selector in the bottom settings bar (works cleanly even at `800×540`) or in the tray utility menu, fully synchronizing WebView2, the window title, fallback screen, tray, notifications, validation, and active IMAP statuses/errors. Custom mailbox names are never translated.
+  - Modern interface built with `shadcn/ui` components and `lucide-react` icons that works cleanly even in a compact `800×540` window: opening the window shows a concise mail overview (unread mailboxes with quick-open buttons, errors with details and last check time, or a calm all-caught-up state when there is no new mail). Clicking a mailbox row, choosing **Settings**, or clicking **Add mailbox** opens the editor with unsaved-changes protection; double-clicking a row or pressing `Enter` opens webmail; each mailbox has a `⋮` menu (configure, check, move up/down, delete), and mailboxes can be reordered by drag-and-drop or through the menu.
+  - Dark native window frame and title bar via Windows DWM.
+  - The frontend is embedded in the binary as an `EmbeddedResource` and served directly through `WebResourceRequested` on a virtual HTTPS origin without starting a local HTTP server.
+- **Background IMAP TLS monitoring without a browser**:
+  - Supports **IMAP IDLE** (instant updates as messages arrive or are read) with periodic fallback polling and automatic reconnection with exponential backoff.
+  - On the first two consecutive failed background checks, the last known unread count is preserved and **Reconnecting…** is shown. After the third consecutive failure, an error is displayed. Sign-in errors and manual connection test results appear immediately.
+  - Complete mailbox isolation: a network or authentication error in one account does not affect checking the others.
+  - Safe unread count retrieval (`STATUS UNSEEN` / `ReadOnly`) without altering message flags.
+- **Multiple Gmail, Yandex, Mail.ru, and custom IMAP accounts at once**:
+  - Built-in server presets (`imap.gmail.com`, `imap.yandex.ru`, `imap.mail.ru`, `imap.rambler.ru`, **Other IMAP**) with automatic numbering for new accounts.
+  - Customizable webmail URL per mailbox (**From login** inserts `?authuser=...` for Gmail and `?x-email=...` for Mail.ru).
+  - Test the connection directly in the mailbox editor before saving.
+- **Notifications and quiet mode**:
+  - Windows system notifications and sound alerts trigger only when the unread count **increases** (no false spikes on first launch or after temporary network drops).
+  - Clicking a notification opens the corresponding mailbox in the system browser.
+  - Mute notifications per mailbox or globally.
+- **Security**:
+  - App passwords are stored **only** in **Windows Credential Manager** (`MailChecker:mailbox:<id>`) and are never sent back to the WebView2 UI; changing the username or IMAP host does not reuse the previously stored password.
+  - `%LocalAppData%\MailChecker\settings.json` stores only non-secret settings (structurally without a password field).
+  - Local logs in `%LocalAppData%\MailChecker\logs\mailchecker.log` scrub secrets and authorization commands through `SecretRedactor`.
+  - WebView2 enforces a strict CSP and blocks external network requests, navigation, popups, downloads, permissions, and host objects; IPC origin is validated; autofill and password autosave are disabled; the WebView2 profile is isolated in `%LocalAppData%\MailChecker\WebView2`.
+  - Opening webmail allows only valid `http://` and `https://` URLs (validated by `WebUrlValidator`) and opens them exclusively in the system browser.
 
-## Структура проекта
+## Project Structure
 
 ```text
 .github/
-  workflows/release.yml                 # GitHub Actions: сборка, тесты и публикация релизов по тегам v*
+  workflows/release.yml                 # GitHub Actions: build, test, and publish releases on v* tags
 MailChecker.sln
-Directory.Build.props                   # Общие параметры сборки и явная версия 1.2.0
+Directory.Build.props                   # Shared build settings and explicit version 1.2.0
 scripts/
-  generate-third-party-notices.mjs      # Генерация релизного THIRD_PARTY_NOTICES.md из восстановленных пакетов
-  install.ps1                           # Скрипт установки/обновления одного EXE в %LocalAppData%\Programs\MailChecker
-  linux-build.sh           # Воспроизводимый скрипт сборки, проверки зависимостей и запуска для Linux x64
+  generate-third-party-notices.mjs      # Generates release THIRD_PARTY_NOTICES.md from restored packages
+  install.ps1                           # Installs/updates single EXE in %LocalAppData%\Programs\MailChecker
+  linux-build.sh                        # Reproducible build, dependency check, and run script for Linux x64
 docs/
-  LINUX.md                 # Зависимости, сборка, поведение трея и ограничения Linux-порта
+  LINUX.md                              # Dependencies, build steps, tray behavior, and Linux port limitations
 src/
-  MailChecker.Core/        # Кроссплатформенная бизнес-логика (net10.0)
-    Imap/                  # MailKit IMAP TLS/IDLE клиент и координатор воркеров
-    Localization/          # Языки (EN по умолчанию / RU), коды ошибок IMAP и локализованные строки C#
-    Models/                # Конфигурация ящиков (без паролей), настройки (включая language и trayMenuSize), снимки состояний
-    Presets/               # Пресеты Gmail, Яндекс, Mail.ru, Рамблер, Другой IMAP (EN/RU)
-    Security/              # Интерфейс хранилища паролей, SecretRedactor, WebUrlValidator
-    Services/              # Движок уведомлений/дельт, backoff, --exit, автозапуск (Windows/XDG), локальный Unix IPC
-    Storage/               # Канонические пути (AppPaths для Windows, XdgPaths для Linux), атомарное JSON-хранилище
-    WebView/               # Общий IPC-мост WebViewBridge и раздача встроенных ресурсов EmbeddedWebAssets
-  MailChecker.Web/         # Общий фронтенд настроек (React + TypeScript + Vite + Tailwind v4 + shadcn/ui)
-    src/components/        # Шапка, пустой экран, обзор почты, список ящиков, редактор, панель настроек с выбором языка, диалог удаления
-    src/components/ui/     # Настоящие компоненты shadcn/ui (Radix + Tailwind v4)
-    src/lib/               # Словари и контекст i18n (EN/RU, Windows/Linux), типы IPC, мост WebView2/WebKitGTK, пресеты
-  MailChecker.App/         # Windows-хост в трее и тонкое окно WebView2 (net10.0-windows)
-    Assets/MailChecker.ico # Статическая многоразмерная иконка EXE и окна (16..256 px)
-    Platform/              # Windows Credential Manager (advapi32), реестр HKCU Run, браузер, звук
-    UI/                    # Тонкий WebView2 MainForm, иконки и тёмный трей
+  MailChecker.Core/                     # Cross-platform core logic (net10.0)
+    Imap/                               # MailKit IMAP TLS/IDLE client and worker coordinator
+    Localization/                       # Languages (EN default / RU), IMAP error codes, and localized C# strings
+    Models/                             # Mailbox config (no passwords), settings (language, trayMenuSize, etc.), state snapshots
+    Presets/                            # Gmail, Yandex, Mail.ru, Rambler, and Other IMAP presets (EN/RU)
+    Security/                           # Credential store interface, SecretRedactor, WebUrlValidator
+    Services/                           # Notification/delta engine, backoff, --exit, autostart (Windows/XDG), local Unix IPC
+    Storage/                            # Canonical paths (AppPaths for Windows, XdgPaths for Linux), atomic JSON store
+    WebView/                            # Shared WebViewBridge IPC and EmbeddedWebAssets resource serving
+  MailChecker.Web/                      # Shared settings frontend (React + TypeScript + Vite + Tailwind v4 + shadcn/ui)
+    src/components/                     # Header, empty state, mail overview, mailbox list, editor, settings bar with language picker, delete dialog
+    src/components/ui/                  # Genuine shadcn/ui components (Radix + Tailwind v4)
+    src/lib/                            # i18n dictionaries and context (EN/RU, Windows/Linux), IPC types, WebView2/WebKitGTK bridge, presets
+  MailChecker.App/                      # Windows system tray host and thin WebView2 window (net10.0-windows)
+    Assets/MailChecker.ico              # Static multi-size EXE and window icon (16..256 px)
+    Platform/                           # Windows Credential Manager (advapi32), HKCU Run registry, browser launcher, sound
+    UI/                                 # Thin WebView2 MainForm, icons, and dark tray UI
     TrayApplicationContext.cs
     Program.cs
-  MailChecker.Linux/       # Linux-хост: GTK 3 + WebKitGTK, SNI/DBusMenu + X11 fallback, Secret Service (net10.0)
-    Native/                # Минимальный P/Invoke слой GLib/GIO/GDBus, GTK 3, WebKit2GTK (4.1/4.0), libsecret-1
-    Platform/              # Secret Service (без plaintext fallback), XDG autostart, xdg-open, звук, D-Bus уведомления
-    UI/                    # Окно GTK+WebKitGTK, SNI/DBusMenu, GTK-попапы/GtkStatusIcon, рендерер иконок
+  MailChecker.Linux/                    # Linux host: GTK 3 + WebKitGTK, SNI/DBusMenu + X11 fallback, Secret Service (net10.0)
+    Native/                             # Minimal P/Invoke layer for GLib/GIO/GDBus, GTK 3, WebKit2GTK (4.1/4.0), libsecret-1
+    Platform/                           # Secret Service (no plaintext fallback), XDG autostart, xdg-open, sound, D-Bus notifications
+    UI/                                 # GTK+WebKitGTK window, SNI/DBusMenu, GTK popups/GtkStatusIcon, icon renderer
     LinuxApplicationController.cs
     Program.cs
 tests/
-  MailChecker.Tests/       # Автотесты ключевой логики, WebViewBridge и Linux-компонентов на синтетических данных (net10.0, xUnit)
+  MailChecker.Tests/                    # Automated tests for core logic, WebViewBridge, and Linux components using synthetic data (net10.0, xUnit)
 ```
 
+## Building, Testing, and Publishing
 
-## Сборка, тесты и публикация
+Requires **.NET 10 SDK** and **Node.js 22+** (when using `mise`, run Node commands via `mise exec -- ...`).
 
-Требуются **.NET 10 SDK** и **Node.js 22+** (при использовании `mise` команды Node выполняются через `mise exec -- ...`).
+### 1. Install Dependencies and Build the Frontend (`src/MailChecker.Web`)
 
-### 1. Установка зависимостей и сборка фронтенда (`src/MailChecker.Web`)
-
-Перед сборкой `MailChecker.App` обязательно соберите фронтенд, чтобы файлы `src/MailChecker.Web/dist` встроились в `MailChecker.exe` как `EmbeddedResource`:
+Before building `MailChecker.App`, build the frontend so that `src/MailChecker.Web/dist` is embedded into `MailChecker.exe` as an `EmbeddedResource`:
 
 ```bash
 cd src/MailChecker.Web
@@ -159,135 +158,135 @@ mise exec -- npm run build
 cd ../..
 ```
 
-*(Если `package-lock.json` ещё не зафиксирован или зависимости обновляются, используйте `mise exec -- npm install` вместо `npm ci`. В среде без `mise` запускайте `npm` напрямую.)*
+*(If `package-lock.json` has not been locked yet or dependencies are being updated, use `mise exec -- npm install` instead of `npm ci`. In environments without `mise`, run `npm` directly.)*
 
-### 2. Запуск тестов ключевой логики (на Windows и Linux)
+### 2. Run Core Logic Tests (Windows and Linux)
 
-Тесты работают полностью на синтетических данных: не подключаются к реальным серверам, не меняют реестр Windows и не запрашивают пароли.
+Tests run entirely on synthetic data: they never connect to real servers, modify the Windows registry, or prompt for passwords.
 
 ```bash
 dotnet test MailChecker.sln
 ```
 
-### 3. Сборка решения
+### 3. Build the Solution
 
 ```bash
 dotnet build MailChecker.sln -c Release
 ```
 
-*(В `MailChecker.App.csproj` включён `EnableWindowsTargeting=true`, поэтому сборка проверяется даже в среде Linux; запуск самого GUI-приложения выполняется на Windows 10/11.)*
+*(`MailChecker.App.csproj` sets `EnableWindowsTargeting=true`, so the build can be verified even on Linux; running the Windows GUI application itself requires Windows 10/11.)*
 
-### 4. Публикация однофайловых `.exe` для Windows (x64) и релизного `THIRD_PARTY_NOTICES.md`
+### 4. Publish Single-File `.exe` Binaries for Windows (x64) and Release `THIRD_PARTY_NOTICES.md`
 
-- **Компактный framework-dependent `MailChecker.exe`** (требует установленный **.NET 10 Desktop Runtime**, `WebView2Loader.dll` включается внутрь через `IncludeNativeLibrariesForSelfExtract=true`):
+- **Compact framework-dependent `MailChecker.exe`** (requires **.NET 10 Desktop Runtime**; `WebView2Loader.dll` is bundled inside via `IncludeNativeLibrariesForSelfExtract=true`):
 
 ```bash
 dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/framework-dependent
 ```
 
-- **Автономный self-contained `MailChecker-Standalone.exe`** (включает .NET 10 внутри, не требует отдельной установки .NET; после публикации переименовывается в `MailChecker-Standalone.exe`):
+- **Standalone self-contained `MailChecker-Standalone.exe`** (bundles .NET 10 and requires no separate .NET installation; rename the published executable to `MailChecker-Standalone.exe`):
 
 ```bash
 dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish/self-contained
 ```
 
-- **Генерация релизного `THIRD_PARTY_NOTICES.md`** из локально восстановленных пакетов (npm, NuGet, WebView2 SDK и .NET 10 host/runtime, включая транзитивные зависимости):
+- **Generate the release `THIRD_PARTY_NOTICES.md`** from locally restored packages (npm, NuGet, WebView2 SDK, and .NET 10 host/runtime packs, including transitive dependencies):
 
 ```bash
 node scripts/generate-third-party-notices.mjs --output publish/release/THIRD_PARTY_NOTICES.md --rid win-x64
 ```
 
-*(В GitHub Actions при пуше тега `v*`, например `v1.2.0`, workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) автоматически выполняет `npm ci` + сборку Web, обязательные тесты `.NET 10`, обе публикации, проверку запуска `MailChecker.exe --exit` и `MailChecker-Standalone.exe --exit`, генерацию `THIRD_PARTY_NOTICES.md` и `SHA256SUMS` и прикладывает `MailChecker.exe`, `MailChecker-Standalone.exe`, `SHA256SUMS`, `THIRD_PARTY_NOTICES.md` и `LICENSE` к релизу.)*
+*(In GitHub Actions, pushing a `v*` tag such as `v1.2.0` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which automatically runs `npm ci` + Web build, mandatory `.NET 10` tests, both publish steps, smoke tests for `MailChecker.exe --exit` and `MailChecker-Standalone.exe --exit`, generation of `THIRD_PARTY_NOTICES.md` and `SHA256SUMS`, and attaches `MailChecker.exe`, `MailChecker-Standalone.exe`, `SHA256SUMS`, `THIRD_PARTY_NOTICES.md`, and `LICENSE` to the GitHub Release.)*
 
-### 5. Установка и обновление на Windows (для текущего пользователя)
+### 5. Installing and Updating on Windows (Current User)
 
-Пути программы и пользовательских данных разделены:
+Application binaries and user data are kept separate:
 
-- **Программа**: `%LocalAppData%\Programs\MailChecker\MailChecker.exe`
-- **Данные (сохраняются при обновлении)**: `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`)
-- **Пароли приложений (сохраняются при обновлении)**: Windows Credential Manager (`MailChecker:mailbox:<id>`)
+- **Application**: `%LocalAppData%\Programs\MailChecker\MailChecker.exe`
+- **User data (preserved across updates)**: `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`)
+- **App passwords (preserved across updates)**: Windows Credential Manager (`MailChecker:mailbox:<id>`)
 
-EXE и скрипт установки не подписаны цифровой подписью. Перед запуском проверьте исходники скрипта и используйте свою сборку.
+The executable and installation script are not digitally signed. Review the script source before running and use your own build when preferred.
 
-Для установки или обновления одного EXE выполните в Windows PowerShell:
+To install or update a single EXE in Windows PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
-Дополнительные параметры:
+Additional parameters:
 
-- `-SourceExe <путь>` — указать конкретный `MailChecker.exe` или `MailChecker-Standalone.exe` (по умолчанию ищется в `publish\MailChecker.exe`, `publish\release\MailChecker.exe`, `publish\framework-dependent\MailChecker.exe` и т. д.).
-- `-NoLaunch` — установить/обновить файл без автоматического запуска после копирования.
-- `-NonInteractive` — не ждать ручного ввода, если старый процесс нужно закрыть вручную (вернёт код выхода `1` без изменения файлов).
+- `-SourceExe <path>` — specify a particular `MailChecker.exe` or `MailChecker-Standalone.exe` (by default, the script searches `publish\MailChecker.exe`, `publish\release\MailChecker.exe`, `publish\framework-dependent\MailChecker.exe`, etc.).
+- `-NoLaunch` — install or update the file without automatically launching it afterward.
+- `-NonInteractive` — do not wait for user input if an older running process must be closed manually (returns exit code `1` without modifying files).
 
-Как скрипт безопасно обрабатывает обновление:
+How the script handles updates safely:
 
-1. Если запущен экземпляр MailChecker (в том числе `MailChecker-Standalone.exe` или копия под другим именем файла) с поддержкой `--exit`, скрипт отправляет ему штатную команду завершения и ждёт выхода процесса и освобождения мьютекса.
-2. Если запущена старая версия без `--exit` (код возврата `2`) или процесс не успел завершиться, скрипт **не убивает процесс и не перезаписывает работающий EXE** — он просит закрыть приложение вручную через значок трея («Выход» / «Exit») и продолжает только после завершения процесса.
-3. Файл копируется через временный файл в `%LocalAppData%\Programs\MailChecker` с откатом при сбое.
-4. Если автозапуск в `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` уже был включён, путь обновляется на новый `%LocalAppData%\Programs\MailChecker\MailChecker.exe` с `--minimized`; выключенный автозапуск не включается.
+1. If a running Mail Checker instance (including `MailChecker-Standalone.exe` or a renamed copy) supports `--exit`, the script sends a graceful shutdown request and waits for the process to exit and release its single-instance mutex.
+2. If an older version without `--exit` is running (exit code `2`) or the process does not exit in time, the script **does not force-kill the process and does not overwrite the running EXE** — it asks you to close the app manually from the tray (**Exit**) and continues only once the process has stopped.
+3. The executable is replaced via a temporary file in `%LocalAppData%\Programs\MailChecker` with rollback on failure.
+4. If autostart in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` was already enabled, the path is updated to `%LocalAppData%\Programs\MailChecker\MailChecker.exe` with `--minimized`; a disabled autostart setting is never turned on.
 
-### 6. Сборка и запуск на Linux (`linux-x64`)
+### 6. Building and Running on Linux (`linux-x64`)
 
-Подробное руководство по системным библиотекам, XDG-путям, Secret Service и особенностям трея на разных окружениях Linux находится в [docs/LINUX.md](docs/LINUX.md).
+See [docs/LINUX.md](docs/LINUX.md) for system libraries, XDG paths, Secret Service setup, and tray behavior across Linux desktop environments.
 
-Проверка зависимостей и воспроизводимая сборка:
+Dependency check and reproducible build:
 
 ```bash
 ./scripts/linux-build.sh --check-deps
 ./scripts/linux-build.sh
 ```
 
-Запуск после сборки (или установка для текущего пользователя в `~/.local/bin/mailchecker`):
+Run after building (or install for the current user in `~/.local/bin/mailchecker`):
 
 ```bash
 ./scripts/linux-build.sh --skip-web --run
 ./scripts/linux-build.sh --install-user
 ```
 
-### 7. Аргументы командной строки
+### 7. Command-Line Arguments
 
-- `--minimized` (или `/minimized`) — запуск свернутым в системный трей (используется в записи автозапуска Windows).
-- `--exit` (или `/exit`) — штатное завершение уже работающего экземпляра через событие завершения и `ExitApplication()` с ожиданием освобождения одноэкземплярного мьютекса. Если процесс не запущен, UI не открывается.
-  - Код возврата `0` — работающий экземпляр штатно завершён (или не был запущен).
-  - Код возврата `1` — сигнал завершения отправлен, но процесс не успел завершиться за отведённое время.
-  - Код возврата `2` — найден работающий экземпляр, но событие завершения недоступно (например, запущена старая версия без `--exit`).
+- `--minimized` (or `/minimized`) — start minimized to the system tray (used by the Windows startup entry).
+- `--exit` (or `/exit`) — gracefully shut down an already running instance via the shutdown event and `ExitApplication()`, waiting for the single-instance mutex to be released. If no instance is running, no UI is opened.
+  - Exit code `0` — the running instance exited cleanly (or no instance was running).
+  - Exit code `1` — the exit signal was sent, but the process did not finish within the timeout.
+  - Exit code `2` — a running instance was detected, but the shutdown event is unavailable (for example, an older version without `--exit` is running).
 
-## Настройка паролей приложений (без OAuth)
+## Setting Up App Passwords (Without OAuth)
 
 1. **Gmail** (`imap.gmail.com:993`, TLS):
-   - Включите двухэтапную аутентификацию в Google Аккаунте и создайте **Пароль приложения** (16 символов без пробелов).
-   - Для нескольких Gmail-аккаунтов задайте индивидуальную ссылку веб-почты, например `https://mail.google.com/mail/u/0/`, `https://mail.google.com/mail/u/1/` или нажмите кнопку **«По логину»** в редакторе ящика.
-2. **Яндекс Почта** (`imap.yandex.ru:993`, TLS):
-   - Для выбора аккаунта в браузере введите цифры после `uid=` в поле «UID Яндекса» и сохраните ящик. UID хранится в ссылке и не влияет на вход по IMAP.
-   - В **Яндекс ID → Безопасность → Пароли приложений** создайте пароль для «Почта».
-   - В настройках Яндекс Почты → «Почтовые программы» включите доступ «С сервера `imap.yandex.ru` по протоколу IMAP».
+   - Enable 2-Step Verification in your Google Account and create an **App Password** (16 characters, no spaces).
+   - For multiple Gmail accounts, set a per-mailbox webmail URL such as `https://mail.google.com/mail/u/0/`, `https://mail.google.com/mail/u/1/`, or click **From login** in the mailbox editor.
+2. **Yandex Mail** (`imap.yandex.ru:993`, TLS):
+   - To open the right account in your browser, enter the digits after `uid=` in the **Yandex UID** field and save the mailbox. The UID is stored in the webmail URL only and does not affect IMAP authentication.
+   - In **Yandex ID → Security → App passwords**, create an app password for **Mail**.
+   - In Yandex Mail settings → **Email clients**, enable access **From the `imap.yandex.ru` server via the IMAP protocol**.
 3. **Mail.ru** (`imap.mail.ru:993`, TLS):
-   - В **Mail ID → Безопасность → Пароли для внешних приложений** создайте отдельный пароль для IMAP.
-4. **Другие IMAP-серверы**:
-   - Выберите пресет **«Другой IMAP»**, укажите адрес сервера, порт (`993` для TLS или `143` для STARTTLS), логин, пароль и при желании ссылку веб-почты.
-   - Режим «Авто TLS» требует TLS сразу на порту 993 и STARTTLS на остальных портах. Если сервер не поддерживает шифрование, программа не отправит пароль.
+   - In **Mail ID → Security → Passwords for external apps**, create a separate password for IMAP access.
+4. **Other IMAP servers**:
+   - Choose the **Other IMAP** preset, enter the server address, port (`993` for TLS or `143` for STARTTLS), username, app password, and optionally a webmail URL.
+   - **Auto TLS** mode requires immediate TLS on port 993 and STARTTLS on all other ports. If the server does not support encryption, Mail Checker will not transmit your password.
 
-## Ограничения
+## Limitations
 
-- Графическое приложение `MailChecker.App` предназначено для **Windows 10/11** (`NotifyIcon`, WebView2, Windows Credential Manager через `advapi32.dll`, автозапуск через `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`). Для **Linux** используется отдельный хост `MailChecker.Linux` (GTK 3 + WebKit2GTK, StatusNotifierItem / DBusMenu + X11 `GtkStatusIcon` fallback, Freedesktop Secret Service, пути XDG); подробности и ограничения окружений Linux описаны в [docs/LINUX.md](docs/LINUX.md).
-- Для отображения окна настроек требуется установленный **Microsoft Edge WebView2 Runtime (Evergreen)** (предустановлен в Windows 11 и большинстве сборок Windows 10). При его отсутствии окно показывает понятный экран с кнопкой загрузки Runtime, при этом фоновая проверка почты и трей продолжают работать.
-- При публикации в один `.exe` используется `IncludeNativeLibrariesForSelfExtract=true` (распаковка `WebView2Loader.dll` во временный каталог пользователя); профиль WebView2 хранится в `%LocalAppData%\MailChecker\WebView2`.
-- Перед запуском `dotnet build` / `dotnet publish` необходимо собрать фронтенд (`src/MailChecker.Web/dist`); без `dist/index.html` приложение скомпилируется, но при открытии окна покажет предупреждение об отсутствии встроенного интерфейса.
-- Поддерживается авторизация по логину и **паролю приложения** по IMAP TLS; OAuth2-авторизация (требующая регистрации `client_id` у провайдеров) намеренно не используется.
-- Для каждого ящика отслеживается одна настраиваемая папка (по умолчанию `INBOX`).
-- Системные уведомления используют стандартный `NotifyIcon.ShowBalloonTip` (Windows автоматически отображает их в центре уведомлений без установки MSIX/AppUserModelID).
+- The `MailChecker.App` desktop host targets **Windows 10/11** (`NotifyIcon`, WebView2, Windows Credential Manager via `advapi32.dll`, autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`). **Linux** uses the separate `MailChecker.Linux` host (GTK 3 + WebKit2GTK, StatusNotifierItem / DBusMenu + X11 `GtkStatusIcon` fallback, Freedesktop Secret Service, XDG paths); see [docs/LINUX.md](docs/LINUX.md) for Linux details and desktop environment limitations.
+- Displaying the settings window requires **Microsoft Edge WebView2 Runtime (Evergreen)** (preinstalled on Windows 11 and most Windows 10 systems). If it is missing, the window displays a clear fallback screen with a download button while background mail checking and the system tray continue working.
+- Single-file `.exe` publishing uses `IncludeNativeLibrariesForSelfExtract=true` (extracting `WebView2Loader.dll` into the user's temporary directory); the WebView2 profile is stored in `%LocalAppData%\MailChecker\WebView2`.
+- The frontend (`src/MailChecker.Web/dist`) must be built before running `dotnet build` / `dotnet publish`; without `dist/index.html`, the project still compiles, but opening the settings window displays a notice that the embedded UI is missing.
+- Authentication uses username and **app password** over IMAP TLS; OAuth2 (which requires registering a `client_id` with mail providers) is intentionally not used.
+- Each mailbox monitors one configurable folder (`INBOX` by default).
+- System notifications use standard `NotifyIcon.ShowBalloonTip` (Windows automatically routes them to Action Center / Notification Center without requiring MSIX or an AppUserModelID).
 
-## Приватность при отправке отчётов об ошибках
+## Privacy When Reporting Issues
 
-В настройках и журналах могут быть адреса почты, имена ящиков, ссылки на веб-почту и идентификаторы аккаунтов. Не прикладывайте к отчётам папку данных, профиль WebView2, пароли приложений и необработанные журналы. Перед отправкой скриншотов скройте личные данные.
+Settings and logs may contain email addresses, mailbox names, webmail URLs, and account identifiers. Do not attach your data folder, WebView2 profile, app passwords, or raw log files to bug reports. Redact personal information before sharing screenshots.
 
-## Сторонние компоненты
+## Third-Party Components
 
-- Для исходного кода: [уведомления об авторских правах и лицензии компонентов интерфейса](THIRD_PARTY_NOTICES.md).
-- Для готовых бинарных релизов (`MailChecker.exe` и `MailChecker-Standalone.exe`): расширенный файл `THIRD_PARTY_NOTICES.md` генерируется при сборке (`scripts/generate-third-party-notices.mjs`) из восстановленных локальных пакетов и включает полные лицензии и уведомления всех распространяемых зависимостей npm, NuGet (включая Microsoft Edge WebView2 SDK и транзитивные пакеты) и .NET 10 (включая `THIRD-PARTY-NOTICES.TXT` среды выполнения).
+- For source code: [copyright notices and UI component licenses](THIRD_PARTY_NOTICES.md).
+- For binary releases (`MailChecker.exe` and `MailChecker-Standalone.exe`): an expanded `THIRD_PARTY_NOTICES.md` is generated during the build (`scripts/generate-third-party-notices.mjs`) from locally restored packages and includes full licenses and notices for all redistributed npm, NuGet (including the Microsoft Edge WebView2 SDK and transitive packages), and .NET 10 (including the runtime `THIRD-PARTY-NOTICES.TXT`) dependencies.
 
-## Лицензия
+## License
 
 [MIT](LICENSE).
