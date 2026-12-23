@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Loader2,
+  LogOut,
   Mail,
   Plus,
   RefreshCw,
@@ -21,12 +22,16 @@ interface AppHeaderProps {
   state: AggregatedMailStateDto;
   onRefreshAll: () => void;
   onAddMailbox: () => void;
+  showQuitButton?: boolean;
+  onQuit?: () => void;
 }
 
 export function AppHeader({
   state,
   onRefreshAll,
   onAddMailbox,
+  showQuitButton = false,
+  onQuit,
 }: AppHeaderProps) {
   const { t } = useI18n();
 
@@ -133,6 +138,26 @@ export function AppHeader({
           <Plus className="size-3.5" />
           {t.header.addMailbox}
         </Button>
+
+        {showQuitButton && onQuit && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="default"
+                className="h-8 gap-1.5 px-2.5 text-xs"
+                onClick={onQuit}
+              >
+                <LogOut className="size-3.5" />
+                {t.header.quitApp}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" align="end" sideOffset={6}>
+              {t.header.quitAppTooltip}
+            </TooltipContent>
+          </Tooltip>
+        )}
       </div>
     </header>
   );

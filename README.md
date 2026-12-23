@@ -1,8 +1,10 @@
-# Почтовая чекалка для Windows (.NET 10 + WebView2)
+# Почтовая чекалка для Windows и Linux (.NET 10 + WebView2 / WebKitGTK)
 
 [![Download latest release](https://img.shields.io/badge/Download-latest%20release-2ea44f?style=for-the-badge&logo=github)](https://github.com/mikenavi/mail-checker/releases/latest)
 
-Автономная настольная утилита в системном трее Windows для фоновой проверки нескольких почтовых ящиков одновременно — **Gmail**, **Яндекс Почта**, **Mail.ru**, **Рамблер** и любых других IMAP-серверов — без открытого браузера и без OAuth.
+Автономная настольная утилита в системном трее Windows и Linux для фоновой проверки нескольких почтовых ящиков одновременно — **Gmail**, **Яндекс Почта**, **Mail.ru**, **Рамблер** и любых других IMAP-серверов — без открытого браузера и без OAuth.
+
+> Для Linux (GTK 3 + WebKitGTK, StatusNotifierItem / DBusMenu, Secret Service, пути XDG, скрипт сборки `linux-x64` и ограничения окружений) см. [docs/LINUX.md](docs/LINUX.md). Windows-сборка и релизный сценарий ниже сохранены без изменений.
 
 ## Скачивание и установка (Windows 10/11)
 
@@ -106,6 +108,9 @@ Directory.Build.props                   # Общие параметры сбор
 scripts/
   generate-third-party-notices.mjs      # Генерация релизного THIRD_PARTY_NOTICES.md из восстановленных пакетов
   install.ps1                           # Скрипт установки/обновления одного EXE в %LocalAppData%\Programs\MailChecker
+  linux-build.sh           # Воспроизводимый скрипт сборки, проверки зависимостей и запуска для Linux x64
+docs/
+  LINUX.md                 # Зависимости, сборка, поведение трея и ограничения Linux-порта
 src/
   MailChecker.Core/        # Кроссплатформенная бизнес-логика (net10.0)
     Imap/                  # MailKit IMAP TLS/IDLE клиент и координатор воркеров
@@ -113,20 +118,27 @@ src/
     Models/                # Конфигурация ящиков (без паролей), настройки (включая language и trayMenuSize), снимки состояний
     Presets/               # Пресеты Gmail, Яндекс, Mail.ru, Рамблер, Другой IMAP (EN/RU)
     Security/              # Интерфейс хранилища паролей, SecretRedactor, WebUrlValidator
-    Services/              # Движок уведомлений/дельт, backoff, аргументы/коды --exit, автозапуск/браузер
-    Storage/               # Канонические пути программы/данных (AppPaths), атомарное JSON-хранилище
-  MailChecker.Web/         # Фронтенд настроек (React + TypeScript + Vite + Tailwind v4 + shadcn/ui)
+    Services/              # Движок уведомлений/дельт, backoff, --exit, автозапуск (Windows/XDG), локальный Unix IPC
+    Storage/               # Канонические пути (AppPaths для Windows, XdgPaths для Linux), атомарное JSON-хранилище
+    WebView/               # Общий IPC-мост WebViewBridge и раздача встроенных ресурсов EmbeddedWebAssets
+  MailChecker.Web/         # Общий фронтенд настроек (React + TypeScript + Vite + Tailwind v4 + shadcn/ui)
     src/components/        # Шапка, пустой экран, список ящиков, редактор, панель настроек с выбором языка, диалог удаления
     src/components/ui/     # Настоящие компоненты shadcn/ui (Radix + Tailwind v4)
-    src/lib/               # Словари и контекст i18n (EN/RU), типы IPC, мост с WebView2, пресеты и утилиты
+    src/lib/               # Словари и контекст i18n (EN/RU, Windows/Linux), типы IPC, мост WebView2/WebKitGTK, пресеты
   MailChecker.App/         # Windows-хост в трее и тонкое окно WebView2 (net10.0-windows)
     Assets/MailChecker.ico # Статическая многоразмерная иконка EXE и окна (16..256 px)
     Platform/              # Windows Credential Manager (advapi32), реестр HKCU Run, браузер, звук
-    UI/                    # Тонкий WebView2 MainForm, EmbeddedWebAssets, WebViewBridge, иконки и тёмный трей
+    UI/                    # Тонкий WebView2 MainForm, иконки и тёмный трей
     TrayApplicationContext.cs
     Program.cs
+  MailChecker.Linux/       # Linux-хост: GTK 3 + WebKitGTK, SNI/DBusMenu + X11 fallback, Secret Service (net10.0)
+    Native/                # Минимальный P/Invoke слой GLib/GIO/GDBus, GTK 3, WebKit2GTK (4.1/4.0), libsecret-1
+    Platform/              # Secret Service (без plaintext fallback), XDG autostart, xdg-open, звук, D-Bus уведомления
+    UI/                    # Окно GTK+WebKitGTK, SNI/DBusMenu, GTK-попапы/GtkStatusIcon, рендерер иконок
+    LinuxApplicationController.cs
+    Program.cs
 tests/
-  MailChecker.Tests/       # Автотесты ключевой логики на синтетических данных (net10.0, xUnit)
+  MailChecker.Tests/       # Автотесты ключевой логики, WebViewBridge и Linux-компонентов на синтетических данных (net10.0, xUnit)
 ```
 
 
@@ -215,7 +227,25 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 3. Файл копируется через временный файл в `%LocalAppData%\Programs\MailChecker` с откатом при сбое.
 4. Если автозапуск в `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` уже был включён, путь обновляется на новый `%LocalAppData%\Programs\MailChecker\MailChecker.exe` с `--minimized`; выключенный автозапуск не включается.
 
-### 6. Аргументы командной строки
+### 6. Сборка и запуск на Linux (`linux-x64`)
+
+Подробное руководство по системным библиотекам, XDG-путям, Secret Service и особенностям трея на разных окружениях Linux находится в [docs/LINUX.md](docs/LINUX.md).
+
+Проверка зависимостей и воспроизводимая сборка:
+
+```bash
+./scripts/linux-build.sh --check-deps
+./scripts/linux-build.sh
+```
+
+Запуск после сборки (или установка для текущего пользователя в `~/.local/bin/mailchecker`):
+
+```bash
+./scripts/linux-build.sh --skip-web --run
+./scripts/linux-build.sh --install-user
+```
+
+### 7. Аргументы командной строки
 
 - `--minimized` (или `/minimized`) — запуск свернутым в системный трей (используется в записи автозапуска Windows).
 - `--exit` (или `/exit`) — штатное завершение уже работающего экземпляра через событие завершения и `ExitApplication()` с ожиданием освобождения одноэкземплярного мьютекса. Если процесс не запущен, UI не открывается.
@@ -240,7 +270,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 
 ## Ограничения
 
-- Графическое приложение `MailChecker.App` предназначено для **Windows 10/11** (`NotifyIcon`, WebView2, Windows Credential Manager через `advapi32.dll`, автозапуск через `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
+- Графическое приложение `MailChecker.App` предназначено для **Windows 10/11** (`NotifyIcon`, WebView2, Windows Credential Manager через `advapi32.dll`, автозапуск через `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`). Для **Linux** используется отдельный хост `MailChecker.Linux` (GTK 3 + WebKit2GTK, StatusNotifierItem / DBusMenu + X11 `GtkStatusIcon` fallback, Freedesktop Secret Service, пути XDG); подробности и ограничения окружений Linux описаны в [docs/LINUX.md](docs/LINUX.md).
 - Для отображения окна настроек требуется установленный **Microsoft Edge WebView2 Runtime (Evergreen)** (предустановлен в Windows 11 и большинстве сборок Windows 10). При его отсутствии окно показывает понятный экран с кнопкой загрузки Runtime, при этом фоновая проверка почты и трей продолжают работать.
 - При публикации в один `.exe` используется `IncludeNativeLibrariesForSelfExtract=true` (распаковка `WebView2Loader.dll` во временный каталог пользователя); профиль WebView2 хранится в `%LocalAppData%\MailChecker\WebView2`.
 - Перед запуском `dotnet build` / `dotnet publish` необходимо собрать фронтенд (`src/MailChecker.Web/dist`); без `dist/index.html` приложение скомпилируется, но при открытии окна покажет предупреждение об отсутствии встроенного интерфейса.

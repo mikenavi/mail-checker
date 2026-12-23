@@ -76,6 +76,14 @@ export interface GlobalSettingsDto {
   launchOnStartup: boolean;
 }
 
+export type HostPlatform = "windows" | "linux";
+
+export interface HostCapabilitiesDto {
+  platform: HostPlatform;
+  trayAvailable: boolean;
+  canExitFromWindow: boolean;
+}
+
 export interface PendingAddMailboxAction {
   type: "addMailbox";
   presetId: string;
@@ -87,6 +95,7 @@ export interface BootstrapPayload {
   mailboxes: MailboxEntryDto[];
   state: AggregatedMailStateDto;
   pendingAction?: PendingAddMailboxAction | null;
+  host?: HostCapabilitiesDto | null;
 }
 
 export interface SettingsChangedPayload {
@@ -155,4 +164,5 @@ export type HostMessage =
   | { type: "stateChanged"; payload: AggregatedMailStateDto }
   | { type: "settingsChanged"; payload: SettingsChangedPayload }
   | { type: "command"; payload: HostCommandPayload }
+  | { type: "hostStateChanged"; payload: HostCapabilitiesDto }
   | HostResponseMessage;

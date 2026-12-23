@@ -5,6 +5,7 @@ using MailChecker.Core.Presets;
 using MailChecker.Core.Security;
 using MailChecker.Core.Services;
 using MailChecker.Core.Storage;
+using MailChecker.Core.WebView;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -52,7 +53,10 @@ internal sealed class MainForm : Form
     {
         _webLauncher = webLauncher;
         _logger = logger;
-        _assets = new EmbeddedWebAssets();
+        _assets = new EmbeddedWebAssets(
+            assembly: typeof(MainForm).Assembly,
+            resourcePrefix: EmbeddedWebAssets.DefaultResourcePrefix,
+            allowedScheme: Uri.UriSchemeHttps);
         _appIcon = IconRenderer.CreateAppWindowIcon();
         _language = AppLanguages.Normalize(initialSettings.Language);
 

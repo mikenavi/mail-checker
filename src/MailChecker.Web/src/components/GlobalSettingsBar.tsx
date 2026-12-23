@@ -24,11 +24,13 @@ import type {
 
 interface GlobalSettingsBarProps {
   settings: GlobalSettingsDto;
+  trayAvailable?: boolean;
   onUpdate: (patch: UpdateGlobalSettingsPayload) => void;
 }
 
 export function GlobalSettingsBar({
   settings,
+  trayAvailable = true,
   onUpdate,
 }: GlobalSettingsBarProps) {
   const { language, t } = useI18n();
@@ -143,7 +145,9 @@ export function GlobalSettingsBar({
 
       <div className="flex shrink-0 items-center gap-3">
         <span className="hidden min-[960px]:block truncate text-[11px] text-zinc-400">
-          {t.globalSettings.minimizeToTrayHint}
+          {trayAvailable
+            ? t.globalSettings.minimizeToTrayHint
+            : t.globalSettings.trayUnavailableHint}
         </span>
 
         <Separator

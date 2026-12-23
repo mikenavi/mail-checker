@@ -188,7 +188,7 @@ export function MailboxEditor({
   onOpenWebmailUrl,
   onClearFeedback,
 }: MailboxEditorProps) {
-  const { language, t } = useI18n();
+  const { language, platform, t } = useI18n();
   const initial = createInitialFormState(
     isCreating,
     editingEntry,
@@ -356,7 +356,8 @@ export function MailboxEditor({
       hasStoredPassword,
       credentialsChanged,
     },
-    language
+    language,
+    platform
   );
 
   const resolvedFeedbackText = (() => {

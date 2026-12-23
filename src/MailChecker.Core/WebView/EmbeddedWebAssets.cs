@@ -1,17 +1,23 @@
 using System.Reflection;
 
-namespace MailChecker.App.UI;
+namespace MailChecker.Core.WebView;
 
 /// <summary>
-/// Точная раздача встроенных (EmbeddedResource) файлов фронтенда по виртуальному HTTPS-origin без локального сервера.
+/// Serves embedded frontend assets (EmbeddedResource) over a virtual origin without starting a local HTTP server.
+/// On Windows (WebView2) uses https://app.mailchecker.local; on Linux (WebKitGTK) uses mailchecker://app.mailchecker.local.
 /// </summary>
-internal sealed class EmbeddedWebAssets
+public sealed class EmbeddedWebAssets
 {
     public const string VirtualHostName = "app.mailchecker.local";
     public const string VirtualOrigin = "https://app.mailchecker.local";
     public const string EntryUrl = "https://app.mailchecker.local/index.html";
 
-    private const string ResourcePrefix = "MailChecker.App.WebDist.";
+    public const string LinuxScheme = "mailchecker";
+    public const string LinuxVirtualOrigin = "mailchecker://app.mailchecker.local";
+    public const string LinuxEntryUrl = "mailchecker://app.mailchecker.local/index.html";
+
+    public const string DefaultResourcePrefix = "MailChecker.App.WebDist.";
+    public const string LinuxResourcePrefix = "MailChecker.Linux.WebDist.";
 
     public const string ContentSecurityPolicy =
         "default-src 'none'; " +
@@ -32,19 +38,29 @@ internal sealed class EmbeddedWebAssets
     private readonly Assembly _assembly;
     private readonly Dictionary<string, string> _resourceMap;
 
-    public EmbeddedWebAssets(Assembly? assembly = null)
+    public string AllowedScheme { get; }
+
+    public string EntryPointUrl => $"{AllowedScheme}://{VirtualHostName}/index.html";
+
+    public EmbeddedWebAssets(
+        Assembly? assembly = null,
+        string resourcePrefix = DefaultResourcePrefix,
+        string allowedScheme = "https")
     {
-        _assembly = assembly ?? typeof(EmbeddedWebAssets).Assembly;
+        _assembly = assembly ?? Assembly.GetEntryAssembly() ?? typeof(EmbeddedWebAssets).Assembly;
+        AllowedScheme = string.IsNullOrWhiteSpace(allowedScheme) ? Uri.UriSchemeHttps : allowedScheme.Trim();
+
+        var prefix = string.IsNullOrWhiteSpace(resourcePrefix) ? DefaultResourcePrefix : resourcePrefix;
         _resourceMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var manifestName in _assembly.GetManifestResourceNames())
         {
-            if (!manifestName.StartsWith(ResourcePrefix, StringComparison.Ordinal))
+            if (!manifestName.StartsWith(prefix, StringComparison.Ordinal))
             {
                 continue;
             }
 
-            var relative = manifestName[ResourcePrefix.Length..]
+            var relative = manifestName[prefix.Length..]
                 .Replace('\\', '/')
                 .TrimStart('/');
 
@@ -57,10 +73,22 @@ internal sealed class EmbeddedWebAssets
 
     public bool HasIndexHtml => _resourceMap.ContainsKey("index.html");
 
-    public static bool IsTrustedOrigin(string? rawUri, out Uri? parsedUri)
+    public bool IsTrustedRequestUri(string? rawUri, out Uri? parsedUri) =>
+        IsTrustedOrigin(rawUri, AllowedScheme, out parsedUri);
+
+    public bool IsAllowedNavigationUri(string? rawUri) =>
+        IsAllowedDocumentNavigation(rawUri, AllowedScheme);
+
+    public bool IsTrustedIpcUri(string? sourceUri) =>
+        IsTrustedIpcSource(sourceUri, AllowedScheme);
+
+    public static bool IsTrustedOrigin(string? rawUri, out Uri? parsedUri) =>
+        IsTrustedOrigin(rawUri, Uri.UriSchemeHttps, out parsedUri);
+
+    public static bool IsTrustedOrigin(string? rawUri, string expectedScheme, out Uri? parsedUri)
     {
         parsedUri = null;
-        if (string.IsNullOrWhiteSpace(rawUri))
+        if (string.IsNullOrWhiteSpace(rawUri) || string.IsNullOrWhiteSpace(expectedScheme))
         {
             return false;
         }
@@ -70,7 +98,7 @@ internal sealed class EmbeddedWebAssets
             return false;
         }
 
-        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+        if (!string.Equals(uri.Scheme, expectedScheme, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(uri.Host, VirtualHostName, StringComparison.OrdinalIgnoreCase) ||
             !uri.IsDefaultPort ||
             !string.IsNullOrEmpty(uri.UserInfo))
@@ -82,9 +110,9 @@ internal sealed class EmbeddedWebAssets
         return true;
     }
 
-    public static bool IsAllowedDocumentNavigation(string? rawUri)
+    public static bool IsAllowedDocumentNavigation(string? rawUri, string expectedScheme = "https")
     {
-        if (!IsTrustedOrigin(rawUri, out var uri) || uri is null)
+        if (!IsTrustedOrigin(rawUri, expectedScheme, out var uri) || uri is null)
         {
             return false;
         }
@@ -93,9 +121,9 @@ internal sealed class EmbeddedWebAssets
                string.Equals(uri.AbsolutePath, "/index.html", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static bool IsTrustedIpcSource(string? sourceUri)
+    public static bool IsTrustedIpcSource(string? sourceUri, string expectedScheme = "https")
     {
-        return IsAllowedDocumentNavigation(sourceUri);
+        return IsAllowedDocumentNavigation(sourceUri, expectedScheme);
     }
 
     public bool TryOpenAsset(Uri requestUri, out MemoryStream? contentStream, out string contentType)
@@ -126,6 +154,21 @@ internal sealed class EmbeddedWebAssets
         contentStream = buffer;
         contentType = ResolveContentType(relativePath);
         return true;
+    }
+
+    public bool TryReadAssetBytes(Uri requestUri, out byte[]? bytes, out string contentType)
+    {
+        bytes = null;
+        if (!TryOpenAsset(requestUri, out var stream, out contentType) || stream is null)
+        {
+            return false;
+        }
+
+        using (stream)
+        {
+            bytes = stream.ToArray();
+            return true;
+        }
     }
 
     public static string BuildResponseHeaders(string contentType)

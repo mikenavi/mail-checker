@@ -1,0 +1,331 @@
+using MailChecker.Core.Localization;
+using MailChecker.Core.Models;
+using MailChecker.Core.Presets;
+
+namespace MailChecker.Linux.UI;
+
+public enum TrayMenuActionKind
+{
+    None = 0,
+    OpenMailbox = 1,
+    AddFirstMailbox = 2,
+    CheckNow = 3,
+    ManageMailboxes = 4,
+    ToggleNotifications = 5,
+    ToggleAutoStart = 6,
+    SetMenuSize = 7,
+    SetLanguage = 8,
+    ToggleLightTheme = 9,
+    Exit = 10
+}
+
+public enum TrayMenuToggleType
+{
+    None = 0,
+    Checkmark = 1,
+    Radio = 2
+}
+
+public sealed record TrayMenuNode(
+    int Id,
+    string Label,
+    bool IsSeparator = false,
+    bool Enabled = true,
+    TrayMenuToggleType ToggleType = TrayMenuToggleType.None,
+    bool IsChecked = false,
+    TrayMenuActionKind ActionKind = TrayMenuActionKind.None,
+    string? ActionArg = null,
+    string? CountBadge = null,
+    string? AccentColorHex = null,
+    bool IsMailboxEnabled = true,
+    bool IsError = false,
+    bool IsUnreadHighlight = false,
+    IReadOnlyList<TrayMenuNode>? Children = null);
+
+/// <summary>
+/// Pure, testable builder for Linux tray menus (mailbox popup, service menu, DBusMenu tree,
+/// middle-click target resolution, and GNOME vs KDE/XFCE layout adaptation).
+/// </summary>
+public static class TrayMenuModelBuilder
+{
+    public const int RootMenuId = 0;
+
+    /// <summary>
+    /// On GNOME/Ubuntu/Unity/Pantheon/Budgie, AppIndicator extensions open the DBusMenu on every click
+    /// instead of routing left-click to Activate(). Embedding mailboxes directly at the top of DBusMenu
+    /// keeps one-click mailbox access available there.
+    /// </summary>
+    public static bool ShouldEmbedMailboxesAtTopOfDbusMenu(string? xdgCurrentDesktop)
+    {
+        if (string.IsNullOrWhiteSpace(xdgCurrentDesktop))
+        {
+            return false;
+        }
+
+        var tokens = xdgCurrentDesktop.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var token in tokens)
+        {
+            if (token.Contains("GNOME", StringComparison.OrdinalIgnoreCase) ||
+                token.Equals("Unity", StringComparison.OrdinalIgnoreCase) ||
+                token.Equals("Pantheon", StringComparison.OrdinalIgnoreCase) ||
+                token.Equals("Budgie", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static MailboxSnapshot? FindMiddleClickMailbox(AggregatedMailState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+
+        return state.Mailboxes.FirstOrDefault(m =>
+            m.Enabled &&
+            (m.UnreadCount ?? 0) > 0 &&
+            !string.IsNullOrWhiteSpace(m.WebmailUrl));
+    }
+
+    public static string FormatMenuCount(MailboxSnapshot mailbox, string language)
+    {
+        if (!mailbox.Enabled)
+        {
+            return AppStrings.TrayCountOff(language);
+        }
+
+        if (mailbox.HasError)
+        {
+            return mailbox.UnreadCount.HasValue ? $"{mailbox.UnreadCount} (!)" : AppStrings.TrayCountError(language);
+        }
+
+        if (mailbox.State == MailboxConnectionState.Pending)
+        {
+            return "…";
+        }
+
+        return mailbox.UnreadCount is > 0 ? mailbox.UnreadCount.Value.ToString() : string.Empty;
+    }
+
+    public static IReadOnlyList<TrayMenuNode> BuildMailboxPopupItems(AggregatedMailState state, string language)
+    {
+        var nextId = 1;
+        return BuildMailboxItems(state, language, ref nextId);
+    }
+
+    public static IReadOnlyList<TrayMenuNode> BuildServiceMenuItems(AppSettings settings, AggregatedMailState state)
+    {
+        var nextId = 100;
+        return BuildServiceItems(settings, state, includeMailboxesSubmenu: false, ref nextId);
+    }
+
+    /// <summary>
+    /// Builds the full com.canonical.dbusmenu root tree.
+    /// When embedMailboxesAtTop is true (GNOME AppIndicator), mailboxes appear at the top followed by service commands.
+    /// Otherwise (KDE/XFCE/Waybar where LMB triggers Activate()), service commands appear at top-level with a
+    /// Mailboxes submenu as an always-accessible fallback.
+    /// </summary>
+    public static TrayMenuNode BuildDbusMenuRoot(
+        AppSettings settings,
+        AggregatedMailState state,
+        bool embedMailboxesAtTop)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(state);
+
+        var nextId = 1;
+        var items = new List<TrayMenuNode>();
+
+        if (embedMailboxesAtTop)
+        {
+            items.AddRange(BuildMailboxItems(state, settings.Language, ref nextId));
+            items.Add(new TrayMenuNode(nextId++, string.Empty, IsSeparator: true));
+            items.AddRange(BuildServiceItems(settings, state, includeMailboxesSubmenu: false, ref nextId));
+        }
+        else
+        {
+            items.AddRange(BuildServiceItems(settings, state, includeMailboxesSubmenu: true, ref nextId));
+        }
+
+        return new TrayMenuNode(
+            Id: RootMenuId,
+            Label: string.Empty,
+            Children: items);
+    }
+
+    public static Dictionary<int, TrayMenuNode> IndexNodes(TrayMenuNode root)
+    {
+        var index = new Dictionary<int, TrayMenuNode>();
+        Visit(root, index);
+        return index;
+
+        static void Visit(TrayMenuNode node, Dictionary<int, TrayMenuNode> map)
+        {
+            map[node.Id] = node;
+            if (node.Children is null)
+            {
+                return;
+            }
+
+            foreach (var child in node.Children)
+            {
+                Visit(child, map);
+            }
+        }
+    }
+
+    private static List<TrayMenuNode> BuildMailboxItems(AggregatedMailState state, string language, ref int nextId)
+    {
+        var items = new List<TrayMenuNode>();
+
+        if (state.Mailboxes.Count == 0)
+        {
+            items.Add(new TrayMenuNode(
+                Id: nextId++,
+                Label: AppStrings.TrayAddFirstMailbox(language),
+                ActionKind: TrayMenuActionKind.AddFirstMailbox));
+            return items;
+        }
+
+        foreach (var mailbox in state.Mailboxes)
+        {
+            var preset = ProviderPresets.GetById(mailbox.PresetId, language);
+            var mutedSuffix = mailbox.NotificationsEnabled ? string.Empty : AppStrings.TrayMutedSuffix(language);
+            var countLabel = FormatMenuCount(mailbox, language);
+            var displayLabel = string.IsNullOrEmpty(countLabel)
+                ? $"{mailbox.DisplayName}{mutedSuffix}"
+                : $"{mailbox.DisplayName}{mutedSuffix}  ({countLabel})";
+
+            items.Add(new TrayMenuNode(
+                Id: nextId++,
+                Label: displayLabel,
+                ActionKind: TrayMenuActionKind.OpenMailbox,
+                ActionArg: mailbox.MailboxId,
+                CountBadge: countLabel,
+                AccentColorHex: preset.AccentColorHex,
+                IsMailboxEnabled: mailbox.Enabled,
+                IsError: mailbox.HasError,
+                IsUnreadHighlight: (mailbox.UnreadCount ?? 0) > 0));
+        }
+
+        return items;
+    }
+
+    private static List<TrayMenuNode> BuildServiceItems(
+        AppSettings settings,
+        AggregatedMailState state,
+        bool includeMailboxesSubmenu,
+        ref int nextId)
+    {
+        var lang = AppLanguages.Normalize(settings.Language);
+        var menuSize = TrayMenuSizes.Normalize(settings.TrayMenuSize);
+        var items = new List<TrayMenuNode>();
+
+        if (includeMailboxesSubmenu)
+        {
+            var mailboxChildren = BuildMailboxItems(state, lang, ref nextId);
+            var mailboxesTitle = state.TotalUnread > 0
+                ? $"{AppStrings.TrayMenuMailboxes(lang)} ({state.TotalUnread})"
+                : AppStrings.TrayMenuMailboxes(lang);
+            items.Add(new TrayMenuNode(
+                Id: nextId++,
+                Label: mailboxesTitle,
+                Children: mailboxChildren));
+            items.Add(new TrayMenuNode(nextId++, string.Empty, IsSeparator: true));
+        }
+
+        items.Add(new TrayMenuNode(
+            Id: nextId++,
+            Label: AppStrings.TrayMenuCheckNow(lang),
+            Enabled: state.ActiveMailboxCount > 0,
+            ActionKind: TrayMenuActionKind.CheckNow));
+
+        items.Add(new TrayMenuNode(
+            Id: nextId++,
+            Label: AppStrings.TrayMenuManageMailboxes(lang),
+            ActionKind: TrayMenuActionKind.ManageMailboxes));
+
+        items.Add(new TrayMenuNode(nextId++, string.Empty, IsSeparator: true));
+
+        items.Add(new TrayMenuNode(
+            Id: nextId++,
+            Label: AppStrings.TrayMenuSoundAndNotifications(lang),
+            ToggleType: TrayMenuToggleType.Checkmark,
+            IsChecked: settings.SoundEnabled || settings.SystemNotificationsEnabled,
+            ActionKind: TrayMenuActionKind.ToggleNotifications));
+
+        items.Add(new TrayMenuNode(
+            Id: nextId++,
+            Label: AppStrings.TrayMenuLaunchOnStartup(lang),
+            ToggleType: TrayMenuToggleType.Checkmark,
+            IsChecked: settings.LaunchOnStartup,
+            ActionKind: TrayMenuActionKind.ToggleAutoStart));
+
+        var menuSizeChildren = new List<TrayMenuNode>
+        {
+            new(
+                Id: nextId++,
+                Label: AppStrings.TrayMenuSizeOption(TrayMenuSizes.Small, lang),
+                ToggleType: TrayMenuToggleType.Radio,
+                IsChecked: string.Equals(menuSize, TrayMenuSizes.Small, StringComparison.OrdinalIgnoreCase),
+                ActionKind: TrayMenuActionKind.SetMenuSize,
+                ActionArg: TrayMenuSizes.Small),
+            new(
+                Id: nextId++,
+                Label: AppStrings.TrayMenuSizeOption(TrayMenuSizes.Medium, lang),
+                ToggleType: TrayMenuToggleType.Radio,
+                IsChecked: string.Equals(menuSize, TrayMenuSizes.Medium, StringComparison.OrdinalIgnoreCase),
+                ActionKind: TrayMenuActionKind.SetMenuSize,
+                ActionArg: TrayMenuSizes.Medium),
+            new(
+                Id: nextId++,
+                Label: AppStrings.TrayMenuSizeOption(TrayMenuSizes.Large, lang),
+                ToggleType: TrayMenuToggleType.Radio,
+                IsChecked: string.Equals(menuSize, TrayMenuSizes.Large, StringComparison.OrdinalIgnoreCase),
+                ActionKind: TrayMenuActionKind.SetMenuSize,
+                ActionArg: TrayMenuSizes.Large)
+        };
+        items.Add(new TrayMenuNode(
+            Id: nextId++,
+            Label: AppStrings.TrayMenuSize(lang),
+            Children: menuSizeChildren));
+
+        var languageChildren = new List<TrayMenuNode>
+        {
+            new(
+                Id: nextId++,
+                Label: AppStrings.LanguageNativeName(AppLanguages.English),
+                ToggleType: TrayMenuToggleType.Radio,
+                IsChecked: string.Equals(lang, AppLanguages.English, StringComparison.OrdinalIgnoreCase),
+                ActionKind: TrayMenuActionKind.SetLanguage,
+                ActionArg: AppLanguages.English),
+            new(
+                Id: nextId++,
+                Label: AppStrings.LanguageNativeName(AppLanguages.Russian),
+                ToggleType: TrayMenuToggleType.Radio,
+                IsChecked: string.Equals(lang, AppLanguages.Russian, StringComparison.OrdinalIgnoreCase),
+                ActionKind: TrayMenuActionKind.SetLanguage,
+                ActionArg: AppLanguages.Russian)
+        };
+        items.Add(new TrayMenuNode(
+            Id: nextId++,
+            Label: AppStrings.TrayMenuLanguage(lang),
+            Children: languageChildren));
+
+        items.Add(new TrayMenuNode(
+            Id: nextId++,
+            Label: AppStrings.TrayMenuLightTheme(lang),
+            ToggleType: TrayMenuToggleType.Checkmark,
+            IsChecked: settings.LightTheme,
+            ActionKind: TrayMenuActionKind.ToggleLightTheme));
+
+        items.Add(new TrayMenuNode(nextId++, string.Empty, IsSeparator: true));
+
+        items.Add(new TrayMenuNode(
+            Id: nextId++,
+            Label: AppStrings.TrayMenuExit(lang),
+            ActionKind: TrayMenuActionKind.Exit));
+
+        return items;
+    }
+}

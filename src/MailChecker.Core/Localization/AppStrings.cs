@@ -114,9 +114,13 @@ public static class AppStrings
             "Укажите логин или email почтового ящика.");
 
     public static string ValidationPasswordRequired(string? language = null) =>
-        Pick(language,
-            "Enter an app password (it will be stored in Windows Credential Manager).",
-            "Введите пароль приложения (он будет сохранён в Диспетчере учётных данных Windows).");
+        OperatingSystem.IsLinux()
+            ? Pick(language,
+                "Enter an app password (it will be stored in the system keyring via Secret Service).",
+                "Введите пароль приложения (он будет сохранён в системной связке ключей через Secret Service).")
+            : Pick(language,
+                "Enter an app password (it will be stored in Windows Credential Manager).",
+                "Введите пароль приложения (он будет сохранён в Диспетчере учётных данных Windows).");
 
     public static string ValidationInvalidWebmailUrl(string? language = null) =>
         Pick(language,
@@ -150,12 +154,20 @@ public static class AppStrings
         var folder = string.IsNullOrWhiteSpace(argument) ? "INBOX" : argument;
         return code switch
         {
-            ImapErrorCode.MissingAppPassword => Pick(language,
-                "App password is not set in Windows Credential Manager.",
-                "Не задан пароль приложения в Диспетчере учётных данных Windows."),
-            ImapErrorCode.PasswordMissingInStore => Pick(language,
-                "App password was not found in Windows Credential Manager. Open mailbox settings and save the password.",
-                "Пароль приложения не найден в Диспетчере учётных данных Windows. Откройте настройки ящика и сохраните пароль."),
+            ImapErrorCode.MissingAppPassword => OperatingSystem.IsLinux()
+                ? Pick(language,
+                    "App password is not set in the system keyring (Secret Service).",
+                    "Не задан пароль приложения в системной связке ключей (Secret Service).")
+                : Pick(language,
+                    "App password is not set in Windows Credential Manager.",
+                    "Не задан пароль приложения в Диспетчере учётных данных Windows."),
+            ImapErrorCode.PasswordMissingInStore => OperatingSystem.IsLinux()
+                ? Pick(language,
+                    "App password was not found in the system keyring (Secret Service). Open mailbox settings and save the password.",
+                    "Пароль приложения не найден в системной связке ключей (Secret Service). Откройте настройки ящика и сохраните пароль.")
+                : Pick(language,
+                    "App password was not found in Windows Credential Manager. Open mailbox settings and save the password.",
+                    "Пароль приложения не найден в Диспетчере учётных данных Windows. Откройте настройки ящика и сохраните пароль."),
             ImapErrorCode.AuthFailed => Pick(language,
                 "Sign-in failed: check your username, app password, and that IMAP access is enabled.",
                 "Ошибка входа: проверьте логин, пароль приложения и включён ли доступ по IMAP."),
@@ -337,7 +349,18 @@ public static class AppStrings
         Pick(language, "Sound & notifications", "Звук и уведомления");
 
     public static string TrayMenuLaunchOnStartup(string? language = null) =>
-        Pick(language, "Launch on Windows startup", "Автозапуск с Windows");
+        OperatingSystem.IsLinux()
+            ? Pick(language, "Launch on login", "Автозапуск при входе")
+            : Pick(language, "Launch on Windows startup", "Автозапуск с Windows");
+
+    public static string TrayMenuLightTheme(string? language = null) =>
+        Pick(language, "Light theme", "Светлая тема");
+
+    public static string TrayMenuMailboxes(string? language = null) =>
+        Pick(language, "Mailboxes", "Ящики");
+
+    public static string NotificationOpenAction(string? language = null) =>
+        Pick(language, "Open mailbox", "Открыть ящик");
 
     public static string TrayMenuSize(string? language = null) =>
         Pick(language, "Menu size", "Размер меню");
@@ -405,6 +428,47 @@ public static class AppStrings
             $"Failed to delete password from Windows Credential Manager (code {errorCode}).",
             $"Не удалось удалить пароль из Диспетчера учётных данных Windows (код {errorCode}).");
 
+    public static string SecretServiceUnavailable(string? language = null) =>
+        Pick(language,
+            "System keyring (Secret Service / libsecret) is unavailable. Unlock or start your keyring service (such as GNOME Keyring or KWallet) and try again. Plaintext password storage is disabled.",
+            "Системная связка ключей (Secret Service / libsecret) недоступна. Разблокируйте или запустите службу связки ключей (например, GNOME Keyring или KWallet) и повторите попытку. Хранение паролей в открытом виде отключено.");
+
+    public static string SecretServiceSaveFailed(string? details = null, string? language = null) =>
+        string.IsNullOrWhiteSpace(details)
+            ? Pick(language,
+                "Failed to save password in the system keyring (Secret Service). Check that your keyring is unlocked.",
+                "Не удалось сохранить пароль в системной связке ключей (Secret Service). Проверьте, что связка ключей разблокирована.")
+            : Pick(language,
+                $"Failed to save password in the system keyring (Secret Service): {details}",
+                $"Не удалось сохранить пароль в системной связке ключей (Secret Service): {details}");
+
+    public static string SecretServiceReadFailed(string? details = null, string? language = null) =>
+        string.IsNullOrWhiteSpace(details)
+            ? Pick(language,
+                "Failed to read password from the system keyring (Secret Service). Check that your keyring is unlocked.",
+                "Не удалось прочитать пароль из системной связки ключей (Secret Service). Проверьте, что связка ключей разблокирована.")
+            : Pick(language,
+                $"Failed to read password from the system keyring (Secret Service): {details}",
+                $"Не удалось прочитать пароль из системной связки ключей (Secret Service): {details}");
+
+    public static string SecretServiceDeleteFailed(string? details = null, string? language = null) =>
+        string.IsNullOrWhiteSpace(details)
+            ? Pick(language,
+                "Failed to delete password from the system keyring (Secret Service).",
+                "Не удалось удалить пароль из системной связки ключей (Secret Service).")
+            : Pick(language,
+                $"Failed to delete password from the system keyring (Secret Service): {details}",
+                $"Не удалось удалить пароль из системной связки ключей (Secret Service): {details}");
+
+    public static string LinuxAutoStartFailed(string? details = null, string? language = null) =>
+        string.IsNullOrWhiteSpace(details)
+            ? Pick(language,
+                "Failed to update the Linux user autostart entry.",
+                "Не удалось обновить запись пользовательского автозапуска Linux.")
+            : Pick(language,
+                $"Failed to update the Linux user autostart entry: {details}",
+                $"Не удалось обновить запись пользовательского автозапуска Linux: {details}");
+
     public static string MailboxIdEmpty(string? language = null) =>
         Pick(language,
             "Mailbox ID cannot be empty.",
@@ -415,9 +479,13 @@ public static class AppStrings
         Pick(language, "Unsupported command.", "Неподдерживаемая команда.");
 
     public static string BridgeSaveSettingsFailed(string? language = null) =>
-        Pick(language,
-            "Failed to save settings. Check access to the settings file and Windows storage.",
-            "Не удалось сохранить настройки. Проверьте доступ к файлу настроек и хранилищу Windows.");
+        OperatingSystem.IsLinux()
+            ? Pick(language,
+                "Failed to save settings. Check access to the XDG settings file and system keyring (Secret Service).",
+                "Не удалось сохранить настройки. Проверьте доступ к файлу настроек XDG и системной связке ключей (Secret Service).")
+            : Pick(language,
+                "Failed to save settings. Check access to the settings file and Windows storage.",
+                "Не удалось сохранить настройки. Проверьте доступ к файлу настроек и хранилищу Windows.");
 
     public static string BridgeInternalError(string? language = null) =>
         Pick(language,
@@ -460,9 +528,13 @@ public static class AppStrings
             "Ящик не найден.");
 
     public static string BridgeMailboxDeletedPasswordFailed(string? language = null) =>
-        Pick(language,
-            "The mailbox was deleted, but its password could not be removed from Windows Credential Manager.",
-            "Ящик удалён, но не удалось удалить его пароль из Диспетчера учётных данных Windows.");
+        OperatingSystem.IsLinux()
+            ? Pick(language,
+                "The mailbox was deleted, but its password could not be removed from the system keyring (Secret Service).",
+                "Ящик удалён, но не удалось удалить его пароль из системной связки ключей (Secret Service).")
+            : Pick(language,
+                "The mailbox was deleted, but its password could not be removed from Windows Credential Manager.",
+                "Ящик удалён, но не удалось удалить его пароль из Диспетчера учётных данных Windows.");
 
     public static string BridgeOpenWebmailMissingUrl(string? language = null) =>
         Pick(language,
@@ -543,4 +615,50 @@ public static class AppStrings
         Pick(language,
             "Retry",
             "Повторить");
+
+    // Linux GTK fallback screens
+    public static string LinuxFallbackWebKitMissingTitle(string? language = null) =>
+        Pick(language,
+            "WebKitGTK runtime library required",
+            "Требуется библиотека WebKitGTK");
+
+    public static string LinuxFallbackWebKitMissingDescription(string? language = null) =>
+        Pick(language,
+            "The mailbox settings window requires WebKit2GTK (libwebkit2gtk-4.1.so.0 or libwebkit2gtk-4.0.so.37). " +
+            "Install the distribution package (for example libwebkit2gtk-4.1-0 on Debian/Ubuntu, webkit2gtk4.1 on Fedora, or webkit2gtk-4.1 on Arch) and click \"Retry\".\n\n" +
+            "Background mail checking and the system tray continue working.",
+            "Для отображения окна настроек требуется библиотека WebKit2GTK (libwebkit2gtk-4.1.so.0 или libwebkit2gtk-4.0.so.37). " +
+            "Установите пакет вашего дистрибутива (например, libwebkit2gtk-4.1-0 в Debian/Ubuntu, webkit2gtk4.1 в Fedora или webkit2gtk-4.1 в Arch) и нажмите «Повторить».\n\n" +
+            "Фоновая проверка почты и системный трей продолжают работать.");
+
+    public static string LinuxFallbackMissingDistDescription(string? language = null) =>
+        Pick(language,
+            "The built frontend (src/MailChecker.Web/dist) is missing from the application resources. " +
+            "Run \"npm run build\" in src/MailChecker.Web (or scripts/linux-build.sh), then rebuild.\n\n" +
+            "Background mail checking continues running.",
+            "В ресурсах приложения отсутствует собранный фронтенд (src/MailChecker.Web/dist). " +
+            "Соберите интерфейс командой «npm run build» в src/MailChecker.Web (или scripts/linux-build.sh), затем пересоберите проект.\n\n" +
+            "Фоновая проверка почты продолжает работать.");
+
+    public static string LinuxFallbackInitFailedDescription(string? language = null) =>
+        Pick(language,
+            "Failed to initialize the WebKitGTK view. Check your GTK 3 and WebKit2GTK runtime packages.\n\n" +
+            "Background mail checking continues running.",
+            "Не удалось инициализировать компонент WebKitGTK. Проверьте установленные библиотеки GTK 3 и WebKit2GTK.\n\n" +
+            "Фоновая проверка почты продолжает работать.");
+
+    public static string LinuxFallbackProcessExitedTitle(string? language = null) =>
+        Pick(language,
+            "WebKitGTK process exited unexpectedly",
+            "Процесс WebKitGTK завершился неожиданно");
+
+    public static string LinuxFallbackProcessExitedDescription(string? language = null) =>
+        Pick(language,
+            "Click \"Retry\" to reload settings. Background mail checking continues running.",
+            "Нажмите «Повторить», чтобы перезагрузить настройки. Проверка почты продолжает работать в фоне.");
+
+    public static string LinuxFallbackQuitButton(string? language = null) =>
+        Pick(language,
+            "Exit Mail Checker",
+            "Выйти из приложения");
 }
