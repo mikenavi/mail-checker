@@ -1,5 +1,6 @@
 using MailChecker.Core.Localization;
 using MailChecker.Core.Models;
+using MailChecker.Core.Services;
 
 namespace MailChecker.Linux.UI;
 
@@ -12,10 +13,12 @@ public enum TrayMenuActionKind
     ManageMailboxes = 4,
     ToggleNotifications = 5,
     ToggleAutoStart = 6,
-    SetMenuSize = 7,
     SetLanguage = 8,
     SetSkin = 9,
-    Exit = 10
+    Exit = 10,
+    PauseNotificationsOneHour = 11,
+    PauseNotificationsUntilMorning = 12,
+    ResumeNotifications = 13
 }
 
 public enum TrayMenuToggleType
@@ -117,10 +120,14 @@ public static class TrayMenuModelBuilder
         return BuildMailboxItems(state, language, ref nextId);
     }
 
-    public static IReadOnlyList<TrayMenuNode> BuildServiceMenuItems(AppSettings settings, AggregatedMailState state)
+    public static IReadOnlyList<TrayMenuNode> BuildServiceMenuItems(
+        AppSettings settings,
+        AggregatedMailState state,
+        DateTimeOffset? nowUtc = null,
+        TimeZoneInfo? localTimeZone = null)
     {
         var nextId = 100;
-        return BuildServiceItems(settings, state, includeMailboxesSubmenu: false, ref nextId);
+        return BuildServiceItems(settings, state, includeMailboxesSubmenu: false, ref nextId, nowUtc, localTimeZone);
     }
 
     /// <summary>
@@ -132,7 +139,9 @@ public static class TrayMenuModelBuilder
     public static TrayMenuNode BuildDbusMenuRoot(
         AppSettings settings,
         AggregatedMailState state,
-        bool embedMailboxesAtTop)
+        bool embedMailboxesAtTop,
+        DateTimeOffset? nowUtc = null,
+        TimeZoneInfo? localTimeZone = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(state);
@@ -144,11 +153,11 @@ public static class TrayMenuModelBuilder
         {
             items.AddRange(BuildMailboxItems(state, settings.Language, ref nextId));
             items.Add(new TrayMenuNode(nextId++, string.Empty, IsSeparator: true));
-            items.AddRange(BuildServiceItems(settings, state, includeMailboxesSubmenu: false, ref nextId));
+            items.AddRange(BuildServiceItems(settings, state, includeMailboxesSubmenu: false, ref nextId, nowUtc, localTimeZone));
         }
         else
         {
-            items.AddRange(BuildServiceItems(settings, state, includeMailboxesSubmenu: true, ref nextId));
+            items.AddRange(BuildServiceItems(settings, state, includeMailboxesSubmenu: true, ref nextId, nowUtc, localTimeZone));
         }
 
         return new TrayMenuNode(
@@ -218,10 +227,11 @@ public static class TrayMenuModelBuilder
         AppSettings settings,
         AggregatedMailState state,
         bool includeMailboxesSubmenu,
-        ref int nextId)
+        ref int nextId,
+        DateTimeOffset? nowUtc = null,
+        TimeZoneInfo? localTimeZone = null)
     {
         var lang = AppLanguages.Normalize(settings.Language);
-        var menuSize = TrayMenuSizes.Normalize(settings.TrayMenuSize);
         var items = new List<TrayMenuNode>();
 
         if (includeMailboxesSubmenu)
@@ -257,41 +267,39 @@ public static class TrayMenuModelBuilder
             IsChecked: settings.SoundEnabled || settings.SystemNotificationsEnabled,
             ActionKind: TrayMenuActionKind.ToggleNotifications));
 
+        var effectiveNow = nowUtc ?? DateTimeOffset.UtcNow;
+        var activePause = NotificationPauseSchedule.NormalizeActive(settings.NotificationsPausedUntilUtc, effectiveNow);
+        if (activePause.HasValue)
+        {
+            var formattedUntil = NotificationPauseSchedule.FormatUntil(activePause.Value, effectiveNow, lang, localTimeZone);
+            items.Add(new TrayMenuNode(
+                Id: nextId++,
+                Label: AppStrings.TrayMenuResumeAlerts(formattedUntil, lang),
+                ActionKind: TrayMenuActionKind.ResumeNotifications));
+        }
+
+        var pauseChildren = new List<TrayMenuNode>
+        {
+            new(
+                Id: nextId++,
+                Label: AppStrings.TrayMenuPauseOneHour(lang),
+                ActionKind: TrayMenuActionKind.PauseNotificationsOneHour),
+            new(
+                Id: nextId++,
+                Label: AppStrings.TrayMenuPauseUntilMorning(lang),
+                ActionKind: TrayMenuActionKind.PauseNotificationsUntilMorning)
+        };
+        items.Add(new TrayMenuNode(
+            Id: nextId++,
+            Label: AppStrings.TrayMenuPauseAlerts(lang),
+            Children: pauseChildren));
+
         items.Add(new TrayMenuNode(
             Id: nextId++,
             Label: AppStrings.TrayMenuLaunchOnStartup(lang),
             ToggleType: TrayMenuToggleType.Checkmark,
             IsChecked: settings.LaunchOnStartup,
             ActionKind: TrayMenuActionKind.ToggleAutoStart));
-
-        var menuSizeChildren = new List<TrayMenuNode>
-        {
-            new(
-                Id: nextId++,
-                Label: AppStrings.TrayMenuSizeOption(TrayMenuSizes.Small, lang),
-                ToggleType: TrayMenuToggleType.Radio,
-                IsChecked: string.Equals(menuSize, TrayMenuSizes.Small, StringComparison.OrdinalIgnoreCase),
-                ActionKind: TrayMenuActionKind.SetMenuSize,
-                ActionArg: TrayMenuSizes.Small),
-            new(
-                Id: nextId++,
-                Label: AppStrings.TrayMenuSizeOption(TrayMenuSizes.Medium, lang),
-                ToggleType: TrayMenuToggleType.Radio,
-                IsChecked: string.Equals(menuSize, TrayMenuSizes.Medium, StringComparison.OrdinalIgnoreCase),
-                ActionKind: TrayMenuActionKind.SetMenuSize,
-                ActionArg: TrayMenuSizes.Medium),
-            new(
-                Id: nextId++,
-                Label: AppStrings.TrayMenuSizeOption(TrayMenuSizes.Large, lang),
-                ToggleType: TrayMenuToggleType.Radio,
-                IsChecked: string.Equals(menuSize, TrayMenuSizes.Large, StringComparison.OrdinalIgnoreCase),
-                ActionKind: TrayMenuActionKind.SetMenuSize,
-                ActionArg: TrayMenuSizes.Large)
-        };
-        items.Add(new TrayMenuNode(
-            Id: nextId++,
-            Label: AppStrings.TrayMenuSize(lang),
-            Children: menuSizeChildren));
 
         var languageChildren = new List<TrayMenuNode>
         {

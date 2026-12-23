@@ -9,6 +9,133 @@ using MailChecker.Linux.Native;
 namespace MailChecker.Linux.UI;
 
 /// <summary>
+/// Pure state machine coordinating org.kde.StatusNotifierWatcher registration and availability:
+/// waits for bus name ownership resolution before registering (avoiding duplicate tray items)
+/// and reports tray availability only after RegisterStatusNotifierItem succeeds and a host is present.
+/// </summary>
+internal sealed class StatusNotifierRegistrationState
+{
+    private readonly string _serviceName;
+    private readonly string _objectPath;
+
+    private bool _watcherPresent;
+    private bool _nameResolved;
+    private bool _nameOwned;
+    private long _watcherGeneration;
+    private bool _registrationSentForGeneration;
+    private bool _registeredForGeneration;
+    private bool _isAvailable;
+
+    public bool IsAvailable => _isAvailable;
+    public long WatcherGeneration => _watcherGeneration;
+
+    public StatusNotifierRegistrationState(string serviceName, string objectPath)
+    {
+        _serviceName = serviceName;
+        _objectPath = objectPath;
+    }
+
+    public (string? ServiceArg, long Generation) OnBusNameAcquired()
+    {
+        _nameOwned = true;
+        _nameResolved = true;
+        return TryBeginRegistration();
+    }
+
+    public (string? ServiceArg, long Generation) OnBusNameLost()
+    {
+        _nameOwned = false;
+        _nameResolved = true;
+        return TryBeginRegistration();
+    }
+
+    public (string? ServiceArg, long Generation, bool? AvailabilityChanged) OnWatcherAppeared()
+    {
+        _watcherGeneration++;
+        _watcherPresent = true;
+        _registrationSentForGeneration = false;
+        _registeredForGeneration = false;
+
+        var availabilityChanged = SetAvailability(false);
+        var (serviceArg, gen) = TryBeginRegistration();
+        return (serviceArg, gen, availabilityChanged);
+    }
+
+    public bool? OnWatcherVanished()
+    {
+        _watcherGeneration++;
+        _watcherPresent = false;
+        _registrationSentForGeneration = false;
+        _registeredForGeneration = false;
+        return SetAvailability(false);
+    }
+
+    public (bool ShouldQueryHost, bool? AvailabilityChanged) OnRegisterCompleted(long generation, bool succeeded)
+    {
+        if (!_watcherPresent || generation != _watcherGeneration)
+        {
+            return (false, null);
+        }
+
+        if (!succeeded)
+        {
+            _registeredForGeneration = false;
+            return (false, SetAvailability(false));
+        }
+
+        _registeredForGeneration = true;
+        return (true, null);
+    }
+
+    public bool? OnHostRegisteredPropertyResult(long generation, bool? isHostRegistered)
+    {
+        if (!_watcherPresent || !_registeredForGeneration || generation != _watcherGeneration)
+        {
+            return null;
+        }
+
+        // If the watcher explicitly reports no StatusNotifierHost is registered, do not claim tray availability.
+        // If the Properties.Get call failed on a minimal watcher, trust the successful RegisterStatusNotifierItem reply.
+        return SetAvailability(isHostRegistered ?? true);
+    }
+
+    public bool? OnHostRegisteredSignal()
+    {
+        if (!_watcherPresent || !_registeredForGeneration)
+        {
+            return null;
+        }
+
+        return SetAvailability(true);
+    }
+
+    public bool ShouldQueryHostOnUnregisteredSignal() =>
+        _watcherPresent && _registeredForGeneration;
+
+    private (string? ServiceArg, long Generation) TryBeginRegistration()
+    {
+        if (!_watcherPresent || !_nameResolved || _registrationSentForGeneration)
+        {
+            return (null, _watcherGeneration);
+        }
+
+        _registrationSentForGeneration = true;
+        return (_nameOwned ? _serviceName : _objectPath, _watcherGeneration);
+    }
+
+    private bool? SetAvailability(bool next)
+    {
+        if (_isAvailable == next)
+        {
+            return null;
+        }
+
+        _isAvailable = next;
+        return next;
+    }
+}
+
+/// <summary>
 /// Exports org.kde.StatusNotifierItem (/StatusNotifierItem) and com.canonical.dbusmenu (/MenuBar)
 /// over GDBus on the user session bus, with dynamic org.kde.StatusNotifierWatcher tracking.
 /// </summary>
@@ -17,6 +144,7 @@ internal sealed class StatusNotifierTrayHost : IDisposable
     private const string WatcherBusName = "org.kde.StatusNotifierWatcher";
     private const string WatcherObjectPath = "/StatusNotifierWatcher";
     private const string WatcherInterface = "org.kde.StatusNotifierWatcher";
+    private const string PropertiesInterface = "org.freedesktop.DBus.Properties";
 
     private const string SniObjectPath = "/StatusNotifierItem";
     private const string SniInterface = "org.kde.StatusNotifierItem";
@@ -131,6 +259,7 @@ internal sealed class StatusNotifierTrayHost : IDisposable
 
     private readonly IntPtr _busConnection;
     private readonly string _serviceName;
+    private readonly StatusNotifierRegistrationState _registrationState;
     private readonly bool _embedMailboxesAtTop;
     private readonly Action<int, int> _onActivate;
     private readonly Action<int, int> _onSecondaryActivate;
@@ -148,6 +277,11 @@ internal sealed class StatusNotifierTrayHost : IDisposable
     private readonly GBusNameAcquiredCallback _nameAcquired;
     private readonly GBusNameLostCallback _nameLost;
     private readonly GAsyncReadyCallback _registerReplyCallback;
+    private readonly IntPtr _registerReplyCallbackPtr;
+    private readonly GAsyncReadyCallback _hostQueryReplyCallback;
+    private readonly IntPtr _hostQueryReplyCallbackPtr;
+    private readonly GDBusSignalCallback _hostRegisteredCallback;
+    private readonly GDBusSignalCallback _hostUnregisteredCallback;
 
     private IntPtr _sniNodeInfo;
     private IntPtr _menuNodeInfo;
@@ -155,6 +289,8 @@ internal sealed class StatusNotifierTrayHost : IDisposable
     private uint _menuRegistrationId;
     private uint _nameOwnerId;
     private uint _watcherId;
+    private uint _hostRegisteredSubId;
+    private uint _hostUnregisteredSubId;
 
     private AppSettings _settings;
     private AggregatedMailState _state;
@@ -166,11 +302,9 @@ internal sealed class StatusNotifierTrayHost : IDisposable
     private TrayMenuNode _menuRoot = new(0, string.Empty, Children: Array.Empty<TrayMenuNode>());
     private Dictionary<int, TrayMenuNode> _menuIndex = new();
     private uint _menuRevision = 1;
-    private bool _watcherPresent;
-    private bool _nameOwned;
     private bool _disposed;
 
-    public bool IsWatcherAvailable => _watcherPresent;
+    public bool IsWatcherAvailable => _registrationState.IsAvailable;
 
     public StatusNotifierTrayHost(
         IntPtr sessionBusConnection,
@@ -185,6 +319,7 @@ internal sealed class StatusNotifierTrayHost : IDisposable
     {
         _busConnection = sessionBusConnection;
         _serviceName = $"org.kde.StatusNotifierItem-{Environment.ProcessId}-1";
+        _registrationState = new StatusNotifierRegistrationState(_serviceName, SniObjectPath);
         _embedMailboxesAtTop = TrayMenuModelBuilder.ShouldEmbedMailboxesAtTopOfDbusMenu(
             Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP"));
         _settings = initialSettings.Clone();
@@ -205,6 +340,11 @@ internal sealed class StatusNotifierTrayHost : IDisposable
         _nameAcquired = OnBusNameAcquired;
         _nameLost = OnBusNameLost;
         _registerReplyCallback = OnRegisterWatcherReply;
+        _registerReplyCallbackPtr = Marshal.GetFunctionPointerForDelegate(_registerReplyCallback);
+        _hostQueryReplyCallback = OnQueryHostRegisteredReply;
+        _hostQueryReplyCallbackPtr = Marshal.GetFunctionPointerForDelegate(_hostQueryReplyCallback);
+        _hostRegisteredCallback = OnHostRegisteredSignal;
+        _hostUnregisteredCallback = OnHostUnregisteredSignal;
 
         RebuildCachedState();
     }
@@ -281,6 +421,30 @@ internal sealed class StatusNotifierTrayHost : IDisposable
             _logger.Warn($"Failed to register /MenuBar: {GLibNative.ConsumeGError(ref menuRegErr)}");
             return false;
         }
+
+        _hostRegisteredSubId = GLibNative.g_dbus_connection_signal_subscribe(
+            _busConnection,
+            WatcherBusName,
+            WatcherInterface,
+            "StatusNotifierHostRegistered",
+            WatcherObjectPath,
+            null,
+            0,
+            Marshal.GetFunctionPointerForDelegate(_hostRegisteredCallback),
+            IntPtr.Zero,
+            IntPtr.Zero);
+
+        _hostUnregisteredSubId = GLibNative.g_dbus_connection_signal_subscribe(
+            _busConnection,
+            WatcherBusName,
+            WatcherInterface,
+            "StatusNotifierHostUnregistered",
+            WatcherObjectPath,
+            null,
+            0,
+            Marshal.GetFunctionPointerForDelegate(_hostUnregisteredCallback),
+            IntPtr.Zero,
+            IntPtr.Zero);
 
         _nameOwnerId = GLibNative.g_bus_own_name_on_connection(
             _busConnection,
@@ -360,18 +524,49 @@ internal sealed class StatusNotifierTrayHost : IDisposable
         _menuIndex = TrayMenuModelBuilder.IndexNodes(_menuRoot);
     }
 
+    private bool RefreshIfPauseExpired()
+    {
+        if (!_settings.NotificationsPausedUntilUtc.HasValue ||
+            NotificationPauseSchedule.IsActive(_settings.NotificationsPausedUntilUtc, DateTimeOffset.UtcNow))
+        {
+            return false;
+        }
+
+        _settings.NotificationsPausedUntilUtc = null;
+        _state = _state with { NotificationsPausedUntilUtc = null };
+        RebuildCachedState();
+        _menuRevision++;
+        return true;
+    }
+
+    private sealed record AsyncWatcherCallState(StatusNotifierTrayHost Host, long Generation);
+
     private void OnBusNameAcquired(IntPtr connection, IntPtr name, IntPtr userData)
     {
-        _nameOwned = true;
-        if (_watcherPresent)
+        if (_disposed)
         {
-            RegisterWithWatcher();
+            return;
+        }
+
+        var (serviceArg, generation) = _registrationState.OnBusNameAcquired();
+        if (serviceArg is not null)
+        {
+            RegisterWithWatcher(serviceArg, generation);
         }
     }
 
     private void OnBusNameLost(IntPtr connection, IntPtr name, IntPtr userData)
     {
-        _nameOwned = false;
+        if (_disposed)
+        {
+            return;
+        }
+
+        var (serviceArg, generation) = _registrationState.OnBusNameLost();
+        if (serviceArg is not null)
+        {
+            RegisterWithWatcher(serviceArg, generation);
+        }
     }
 
     private void OnWatcherAppeared(IntPtr connection, IntPtr name, IntPtr nameOwner, IntPtr userData)
@@ -381,9 +576,16 @@ internal sealed class StatusNotifierTrayHost : IDisposable
             return;
         }
 
-        _watcherPresent = true;
-        RegisterWithWatcher();
-        _onWatcherAvailabilityChanged(true);
+        var (serviceArg, generation, availabilityChanged) = _registrationState.OnWatcherAppeared();
+        if (availabilityChanged.HasValue)
+        {
+            _onWatcherAvailabilityChanged(availabilityChanged.Value);
+        }
+
+        if (serviceArg is not null)
+        {
+            RegisterWithWatcher(serviceArg, generation);
+        }
     }
 
     private void OnWatcherVanished(IntPtr connection, IntPtr name, IntPtr userData)
@@ -393,19 +595,22 @@ internal sealed class StatusNotifierTrayHost : IDisposable
             return;
         }
 
-        _watcherPresent = false;
-        _onWatcherAvailabilityChanged(false);
+        var availabilityChanged = _registrationState.OnWatcherVanished();
+        if (availabilityChanged.HasValue)
+        {
+            _onWatcherAvailabilityChanged(availabilityChanged.Value);
+        }
     }
 
-    private void RegisterWithWatcher()
+    private void RegisterWithWatcher(string serviceArg, long generation)
     {
         if (_disposed || _busConnection == IntPtr.Zero)
         {
             return;
         }
 
-        var serviceArg = _nameOwned ? _serviceName : SniObjectPath;
         var parameters = GLibNative.BuildTupleVariant(GLibNative.g_variant_new_string(serviceArg));
+        var stateHandle = GCHandle.Alloc(new AsyncWatcherCallState(this, generation));
 
         GLibNative.g_dbus_connection_call(
             _busConnection,
@@ -418,28 +623,192 @@ internal sealed class StatusNotifierTrayHost : IDisposable
             0,
             5000,
             IntPtr.Zero,
-            Marshal.GetFunctionPointerForDelegate(_registerReplyCallback),
-            IntPtr.Zero);
+            _registerReplyCallbackPtr,
+            GCHandle.ToIntPtr(stateHandle));
     }
 
     private void OnRegisterWatcherReply(IntPtr sourceObject, IntPtr asyncResult, IntPtr userData)
+    {
+        AsyncWatcherCallState? state = null;
+        if (userData != IntPtr.Zero)
+        {
+            var handle = GCHandle.FromIntPtr(userData);
+            try
+            {
+                state = handle.Target as AsyncWatcherCallState;
+            }
+            finally
+            {
+                handle.Free();
+            }
+        }
+
+        if (_disposed || _busConnection == IntPtr.Zero || state is null)
+        {
+            return;
+        }
+
+        var res = GLibNative.g_dbus_connection_call_finish(_busConnection, asyncResult, out var errPtr);
+        var succeeded = errPtr == IntPtr.Zero;
+        if (errPtr != IntPtr.Zero)
+        {
+            var err = GLibNative.ConsumeGError(ref errPtr);
+            _logger.Warn($"StatusNotifierWatcher registration failed: {err}");
+        }
+
+        if (res != IntPtr.Zero)
+        {
+            GLibNative.g_variant_unref(res);
+        }
+
+        var (shouldQueryHost, availabilityChanged) = _registrationState.OnRegisterCompleted(state.Generation, succeeded);
+        if (availabilityChanged.HasValue)
+        {
+            _onWatcherAvailabilityChanged(availabilityChanged.Value);
+        }
+
+        if (shouldQueryHost)
+        {
+            QueryHostRegistered(state.Generation);
+        }
+    }
+
+    private void QueryHostRegistered(long generation)
     {
         if (_disposed || _busConnection == IntPtr.Zero)
         {
             return;
         }
 
-        var res = GLibNative.g_dbus_connection_call_finish(_busConnection, asyncResult, out var errPtr);
-        if (errPtr != IntPtr.Zero)
+        var parameters = GLibNative.BuildTupleVariant(
+            GLibNative.g_variant_new_string(WatcherInterface),
+            GLibNative.g_variant_new_string("IsStatusNotifierHostRegistered"));
+        var stateHandle = GCHandle.Alloc(new AsyncWatcherCallState(this, generation));
+
+        GLibNative.g_dbus_connection_call(
+            _busConnection,
+            WatcherBusName,
+            WatcherObjectPath,
+            PropertiesInterface,
+            "Get",
+            parameters,
+            IntPtr.Zero,
+            0,
+            5000,
+            IntPtr.Zero,
+            _hostQueryReplyCallbackPtr,
+            GCHandle.ToIntPtr(stateHandle));
+    }
+
+    private void OnQueryHostRegisteredReply(IntPtr sourceObject, IntPtr asyncResult, IntPtr userData)
+    {
+        AsyncWatcherCallState? state = null;
+        if (userData != IntPtr.Zero)
         {
-            var err = GLibNative.ConsumeGError(ref errPtr);
-            _logger.Warn($"StatusNotifierWatcher registration failed: {err}");
+            var handle = GCHandle.FromIntPtr(userData);
+            try
+            {
+                state = handle.Target as AsyncWatcherCallState;
+            }
+            finally
+            {
+                handle.Free();
+            }
+        }
+
+        if (_disposed || _busConnection == IntPtr.Zero || state is null)
+        {
             return;
         }
 
-        if (res != IntPtr.Zero)
+        var res = GLibNative.g_dbus_connection_call_finish(_busConnection, asyncResult, out var errPtr);
+        bool? hostRegistered = null;
+        if (errPtr != IntPtr.Zero)
         {
-            GLibNative.g_variant_unref(res);
+            _ = GLibNative.ConsumeGError(ref errPtr);
+        }
+        else if (res != IntPtr.Zero)
+        {
+            try
+            {
+                if (GLibNative.g_variant_n_children(res) >= 1)
+                {
+                    var boxed = GLibNative.g_variant_get_child_value(res, 0);
+                    try
+                    {
+                        var inner = GLibNative.g_variant_get_variant(boxed);
+                        if (inner != IntPtr.Zero)
+                        {
+                            try
+                            {
+                                if (GLibNative.g_variant_classify(inner) == 'b')
+                                {
+                                    hostRegistered = GLibNative.g_variant_get_boolean(inner) != 0;
+                                }
+                            }
+                            finally
+                            {
+                                GLibNative.g_variant_unref(inner);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        GLibNative.g_variant_unref(boxed);
+                    }
+                }
+            }
+            finally
+            {
+                GLibNative.g_variant_unref(res);
+            }
+        }
+
+        var availabilityChanged = _registrationState.OnHostRegisteredPropertyResult(state.Generation, hostRegistered);
+        if (availabilityChanged.HasValue)
+        {
+            _onWatcherAvailabilityChanged(availabilityChanged.Value);
+        }
+    }
+
+    private void OnHostRegisteredSignal(
+        IntPtr connection,
+        IntPtr senderName,
+        IntPtr objectPath,
+        IntPtr interfaceName,
+        IntPtr signalName,
+        IntPtr parameters,
+        IntPtr userData)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var availabilityChanged = _registrationState.OnHostRegisteredSignal();
+        if (availabilityChanged.HasValue)
+        {
+            _onWatcherAvailabilityChanged(availabilityChanged.Value);
+        }
+    }
+
+    private void OnHostUnregisteredSignal(
+        IntPtr connection,
+        IntPtr senderName,
+        IntPtr objectPath,
+        IntPtr interfaceName,
+        IntPtr signalName,
+        IntPtr parameters,
+        IntPtr userData)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (_registrationState.ShouldQueryHostOnUnregisteredSignal())
+        {
+            QueryHostRegistered(_registrationState.WatcherGeneration);
         }
     }
 
@@ -589,9 +958,10 @@ internal sealed class StatusNotifierTrayHost : IDisposable
                     break;
 
                 case "AboutToShow":
+                    var needUpdate = RefreshIfPauseExpired();
                     GLibNative.g_dbus_method_invocation_return_value(
                         invocation,
-                        GLibNative.BuildTupleVariant(GLibNative.g_variant_new_boolean(0)));
+                        GLibNative.BuildTupleVariant(GLibNative.g_variant_new_boolean(needUpdate ? 1 : 0)));
                     break;
 
                 case "AboutToShowGroup":
@@ -990,6 +1360,18 @@ internal sealed class StatusNotifierTrayHost : IDisposable
 
         if (_busConnection != IntPtr.Zero)
         {
+            if (_hostRegisteredSubId != 0)
+            {
+                GLibNative.g_dbus_connection_signal_unsubscribe(_busConnection, _hostRegisteredSubId);
+                _hostRegisteredSubId = 0;
+            }
+
+            if (_hostUnregisteredSubId != 0)
+            {
+                GLibNative.g_dbus_connection_signal_unsubscribe(_busConnection, _hostUnregisteredSubId);
+                _hostUnregisteredSubId = 0;
+            }
+
             if (_sniRegistrationId != 0)
             {
                 GLibNative.g_dbus_connection_unregister_object(_busConnection, _sniRegistrationId);

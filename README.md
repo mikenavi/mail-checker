@@ -45,13 +45,13 @@ Both executables are portable single-file builds. **`MailChecker-Standalone.exe`
 
 - **Debian / Ubuntu (`amd64` `.deb` package):**
   ```bash
-  sudo apt install ./mailchecker_1.2.0_amd64.deb
+  sudo apt install ./mailchecker_1.3.0_amd64.deb
   ```
   `apt` automatically installs the required desktop runtime libraries (GTK 3, WebKit2GTK 4.1 or 4.0, `libsecret-1-0`, OpenSSL, CA certificates, and `xdg-utils`). Launch **Mail Checker** from your application menu or run `mailchecker`.
 - **Portable archive (`.tar.gz`, any x64 Linux distribution):**
   ```bash
-  tar -xzf mailchecker-1.2.0-linux-x64.tar.gz
-  cd mailchecker-1.2.0-linux-x64
+  tar -xzf mailchecker-1.3.0-linux-x64.tar.gz
+  cd mailchecker-1.3.0-linux-x64
   ./mailchecker
   ```
   To add an application menu entry, Freedesktop icons, and `~/.local/bin/mailchecker` symlink for the current user, run `./install-user.sh` (or `./install-user.sh --uninstall` to remove it later without touching settings or passwords).
@@ -86,19 +86,23 @@ Release `MailChecker.exe` and `MailChecker-Standalone.exe` binaries are **not di
 
 - **System tray integration (`NotifyIcon`)**:
   - Transparent origami-bird icon with no overlaid numbers: white in the normal state and red on error; a bottom-right dot indicates unread mail (orange for 1–9, red for 10+, hidden at 0) independently of errors.
-  - Compact tooltip on the tray icon showing an overall summary and mailboxes with unread messages.
+  - Compact tooltip on the tray icon showing an overall summary, active temporary pause status, and mailboxes with unread messages.
   - Left-clicking immediately opens the mailbox list with unread counts (without hover tooltips on list items). Clicking again closes the list. Select a mailbox to open it in your browser.
   - Middle-clicking (pressing the scroll wheel) opens the first mailbox in order that has unread messages and a webmail URL. If none matches, it opens the mailbox list.
-  - Right-clicking opens the utility menu. The settings window is accessible via **Manage mailboxes…**, alongside menu size selection (**Menu size**: `Small` / `Medium` / `Large`, defaulting to `Small`, including for older configs, saved immediately to `settings.json`) and language selection (**Language**).
-  - Manual refresh (**Check now**), quick toggles for sound and notifications, Windows startup configuration, and clean shutdown (including graceful exit via `--exit`).
-- **Single-EXE distribution (`v1.2.0`) and separation of app and data**:
-  - Two single-file `win-x64` variants with an embedded multi-size static origami-bird icon and explicit version `1.2.0`, without an installer or auto-updater: compact framework-dependent `MailChecker.exe` (requires .NET 10 Desktop Runtime) and self-contained `MailChecker-Standalone.exe` (bundles .NET 10).
+  - Right-clicking opens the utility menu. The settings window is accessible via **Manage mailboxes…**, alongside language selection. Choose **Tray menu size** in Settings (Small by default, Medium, or Large).
+  - Manual refresh (**Check now**), quick toggles for sound and notifications, temporary **Pause alerts** (**For 1 hour** or **Until 08:00**) with one-click **Resume alerts**, Windows startup configuration, and clean shutdown (including graceful exit via `--exit`).
+- **Settings backup** in Settings (gear in the upper-right corner):
+  - Export saves a portable JSON file with mailbox order, connection settings, webmail links and global preferences. It includes email addresses and URLs in plain text. Keep it private. Stored app passwords and machine-specific sound paths are excluded.
+  - Import a file created with **Export**. Review the counts and startup setting before choosing **Replace all**. This replaces the entire list and removes stored credentials for mailboxes that are no longer present. Cancel leaves everything unchanged.
+  - Existing passwords are reused only when the server, port, encryption, username and folder match. For each mailbox without a saved password, enter its app password and turn on background checking in the mailbox editor.
+- **Single-EXE distribution (`v1.3.0`) and separation of app and data**:
+  - Two single-file `win-x64` variants with an embedded multi-size static origami-bird icon and explicit version `1.3.0`, without an installer or auto-updater: compact framework-dependent `MailChecker.exe` (requires .NET 10 Desktop Runtime) and self-contained `MailChecker-Standalone.exe` (bundles .NET 10).
   - The recommended installation path is `%LocalAppData%\Programs\MailChecker\MailChecker.exe` (while `MailChecker-Standalone.exe` can also be run directly under its own filename), and user data remains separate in `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`) and **Windows Credential Manager** (`MailChecker:mailbox:<id>`).
   - When moving the EXE, an already enabled autostart entry at `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` is automatically updated by the primary instance to the current path with `--minimized`; a disabled autostart setting is never enabled automatically, and a secondary instance cannot hijack the registry entry.
 - **Three settings themes (WebView2 + React + shadcn/ui) and full localization (EN / RU)**:
   - In the **Theme** selector next to the language picker and in the tray menu, choose **Black** (default), **White**, or **Dark** (warm gray background). The selection persists across restarts.
   - Supports two languages: **English** (default, including legacy `settings.json` files without a `language` field) and **Russian**.
-  - Instant language switching without restarting via a compact selector in the bottom settings bar (works cleanly even at `800×540`) or in the tray utility menu, fully synchronizing WebView2, the window title, fallback screen, tray, notifications, validation, and active IMAP statuses/errors. Custom mailbox names are never translated.
+  - Instant language switching without restarting from the Settings screen (gear in the upper-right corner) or in the tray utility menu, fully synchronizing WebView2, the window title, fallback screen, tray, notifications, validation, and active IMAP statuses/errors. Custom mailbox names are never translated.
   - Modern interface built with `shadcn/ui` components and `lucide-react` icons that works cleanly even in a compact `800×540` window: opening the window shows a concise mail overview (unread mailboxes with quick-open buttons, errors with details and last check time, or a calm all-caught-up state when there is no new mail). Clicking a mailbox row, choosing **Settings**, or clicking **Add mailbox** opens the editor with unsaved-changes protection; double-clicking a row or pressing `Enter` opens webmail; each mailbox has a `⋮` menu (configure, check, move up/down, delete), and mailboxes can be reordered by drag-and-drop or through the menu.
   - Dark native window frame and title bar via Windows DWM.
   - The frontend is embedded in the binary as an `EmbeddedResource` and served directly through `WebResourceRequested` on a virtual HTTPS origin without starting a local HTTP server.
@@ -106,15 +110,20 @@ Release `MailChecker.exe` and `MailChecker-Standalone.exe` binaries are **not di
   - Supports **IMAP IDLE** (instant updates as messages arrive or are read) with periodic fallback polling and automatic reconnection with exponential backoff.
   - On the first two consecutive failed background checks, the last known unread count is preserved and **Reconnecting…** is shown. After the third consecutive failure, an error is displayed. Sign-in errors and manual connection test results appear immediately.
   - Complete mailbox isolation: a network or authentication error in one account does not affect checking the others.
+  - **Per-mailbox connection history**: open the **History** tab inside any mailbox's panel (or via the mailbox `⋮` menu and overview error items) to inspect timestamped errors, reconnect attempts, transient IDLE drops that cleared automatically, polling fallbacks, and recoveries. History is bounded in memory for the current session only, never writes extra files to disk, and never exposes secrets.
   - Safe unread count retrieval (`STATUS UNSEEN` / `ReadOnly`) without altering message flags.
 - **Multiple Gmail, Yandex, Mail.ru, and custom IMAP accounts at once**:
   - Built-in server presets (`imap.gmail.com`, `imap.yandex.ru`, `imap.mail.ru`, `imap.rambler.ru`, **Other IMAP**) with automatic numbering for new accounts.
   - Customizable webmail URL per mailbox (**From login** inserts `?authuser=...` for Gmail and `?x-email=...` for Mail.ru).
   - Test the connection directly in the mailbox editor before saving.
-- **Notifications and quiet mode**:
+- **Notifications, temporary pause, and testing**:
   - Windows system notifications and sound alerts trigger only when the unread count **increases** (no false spikes on first launch or after temporary network drops).
   - Clicking a notification opens the corresponding mailbox in the system browser.
-  - Mute notifications per mailbox or globally.
+  - Mute notifications per mailbox or globally, or use **Temporary pause** from the tray menu or Settings to pause sound and system notifications **for 1 hour** or **until the next 08:00 local time** with one-click early resume. Temporary pause preserves your channel and per-mailbox preferences, survives app restarts, continues IMAP monitoring and unread counters, and avoids any burst of old alerts when resuming.
+  - Use **Test notification** in Settings to immediately send a test system notification with sound via the native platform services without waiting for mail or changing any settings or unread counters.
+- **Manual update check**:
+  - From Settings (**Updates**), click **Check for updates** to query public GitHub Releases (`mikenavi/mail-checker`) on demand and compare your current version with the latest stable release.
+  - No mailbox data is sent, nothing is downloaded or installed automatically, and **Open release** only launches trusted `https://github.com/mikenavi/mail-checker/releases...` URLs in your system browser.
 - **Security**:
   - App passwords are stored **only** in **Windows Credential Manager** (`MailChecker:mailbox:<id>`) and are never sent back to the WebView2 UI; changing the username or IMAP host does not reuse the previously stored password.
   - `%LocalAppData%\MailChecker\settings.json` stores only non-secret settings (structurally without a password field).
@@ -124,11 +133,13 @@ Release `MailChecker.exe` and `MailChecker-Standalone.exe` binaries are **not di
 
 ## Project Structure
 
+See the [development guide](docs/DEVELOPMENT.md) for a first build, focused tests, safe smoke checks and release steps.
+
 ```text
 .github/
   workflows/release.yml                 # GitHub Actions: build, test, package, and publish Windows + Linux releases on v* tags
 MailChecker.sln
-Directory.Build.props                   # Shared build settings and explicit version 1.2.0
+Directory.Build.props                   # Shared build settings and explicit version 1.3.0
 scripts/
   export-linux-icons.mjs                # Exports deterministic Freedesktop hicolor SVG + PNG icons from checked-in assets
   generate-third-party-notices.mjs      # Generates release THIRD_PARTY_NOTICES.md from restored Windows or Linux packages
@@ -144,11 +155,11 @@ src/
     Models/                             # Mailbox config (no passwords), settings (language, trayMenuSize, etc.), state snapshots
     Presets/                            # Gmail, Yandex, Mail.ru, Rambler, and Other IMAP presets (EN/RU)
     Security/                           # Credential store interface, SecretRedactor, WebUrlValidator
-    Services/                           # Notification/delta engine, backoff, --exit, autostart (Windows/XDG), local Unix IPC
+    Services/                           # Notification/delta engine, pause schedule, manual update checker, backoff, --exit, autostart (Windows/XDG), local Unix IPC
     Storage/                            # Canonical paths (AppPaths for Windows, XdgPaths for Linux), atomic JSON store
     WebView/                            # Shared WebViewBridge IPC and EmbeddedWebAssets resource serving
   MailChecker.Web/                      # Shared settings frontend (React + TypeScript + Vite + Tailwind v4 + shadcn/ui)
-    src/components/                     # Header, empty state, mail overview, mailbox list, editor, settings bar with language picker, delete dialog
+    src/components/                     # Header, empty state, mail overview, mailbox list, editor, connection history, settings screen, delete dialog
     src/components/ui/                  # Genuine shadcn/ui components (Radix + Tailwind v4)
     src/lib/                            # i18n dictionaries and context (EN/RU, Windows/Linux), IPC types, WebView2/WebKitGTK bridge, presets
   MailChecker.App/                      # Windows system tray host and thin WebView2 window (net10.0-windows)
@@ -221,7 +232,7 @@ dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 
 node scripts/generate-third-party-notices.mjs --output publish/release/THIRD_PARTY_NOTICES.md --rid win-x64
 ```
 
-*(In GitHub Actions, pushing a `v*` tag such as `v1.2.0` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which automatically validates the version/tag, builds the Web frontend and runs mandatory `.NET 10` tests on both Windows and Linux, publishes and smoke-tests `MailChecker.exe` and `MailChecker-Standalone.exe`, builds and verifies `mailchecker-<version>-linux-x64.tar.gz` and `mailchecker_<version>_amd64.deb` via `scripts/linux-package.sh`, generates `THIRD_PARTY_NOTICES.md` and combined `SHA256SUMS`, and publishes all release assets to GitHub Releases. Running the workflow manually via `workflow_dispatch` uploads the full combined release bundle as a dry-run artifact without creating a GitHub Release.)*
+*(In GitHub Actions, pushing a `v*` tag such as `v1.3.0` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which automatically validates the version/tag, builds the Web frontend and runs mandatory `.NET 10` tests on both Windows and Linux, publishes and smoke-tests `MailChecker.exe` and `MailChecker-Standalone.exe`, builds and verifies `mailchecker-<version>-linux-x64.tar.gz` and `mailchecker_<version>_amd64.deb` via `scripts/linux-package.sh`, generates `THIRD_PARTY_NOTICES.md` and combined `SHA256SUMS`, and publishes all release assets to GitHub Releases. Running the workflow manually via `workflow_dispatch` uploads the full combined release bundle as a dry-run artifact without creating a GitHub Release.)*
 
 ### 5. Installing and Updating on Windows (Current User)
 

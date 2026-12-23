@@ -16,11 +16,14 @@ import type {
   HostPlatform,
   HostResponseMessage,
   MailboxEntryDto,
+  NotificationPausePreset,
   SaveMailboxRequestPayload,
   SaveMailboxResultDto,
   SettingsChangedPayload,
   TestConnectionRequestPayload,
   TestConnectionResultDto,
+  TestNotificationResultDto,
+  UpdateCheckResultDto,
   UpdateGlobalSettingsPayload,
   UpdateGlobalSettingsResultDto,
 } from "./types";
@@ -65,6 +68,14 @@ export interface BridgeListeners {
   onSettingsChanged: (payload: SettingsChangedPayload) => void;
   onCommand: (payload: HostCommandPayload) => void;
   onHostStateChanged?: (payload: HostCapabilitiesDto) => void;
+}
+
+export interface ImportPreview {
+  token: string;
+  count: number;
+  removed: number;
+  missing: number;
+  launchOnStartup: boolean;
 }
 
 export interface RequestResult<T> {
@@ -155,11 +166,13 @@ class MailCheckerBridge {
   // In-memory state used ONLY outside desktop hosts (standalone browser preview)
   private previewSettings: GlobalSettingsDto = {
     skin: "black",
+    trayMenuSize: "small",
     language: DEFAULT_LANGUAGE,
     pollIntervalSeconds: 60,
     soundEnabled: true,
     systemNotificationsEnabled: true,
     launchOnStartup: false,
+    notificationsPausedUntilUtc: null,
   };
   private previewMailboxes: MailboxEntryDto[] = [];
 
@@ -263,6 +276,18 @@ class MailCheckerBridge {
     return this.request<void>("openWebmail", payload);
   }
 
+  public exportSettings() {
+    return this.request<{ canceled: boolean }>("exportSettings");
+  }
+
+  public previewImport() {
+    return this.request<ImportPreview | { canceled: true }>("previewImport");
+  }
+
+  public replaceSettings(token: string) {
+    return this.request<{ cleanupFailed: boolean }>("replaceSettings", { token });
+  }
+
   public async updateGlobalSettings(
     payload: UpdateGlobalSettingsPayload
   ): Promise<RequestResult<UpdateGlobalSettingsResultDto>> {
@@ -286,6 +311,78 @@ class MailCheckerBridge {
       "updateGlobalSettings",
       payload
     );
+  }
+
+  public async setNotificationPause(
+    preset: NotificationPausePreset
+  ): Promise<RequestResult<UpdateGlobalSettingsResultDto>> {
+    if (!isRunningInDesktopHost()) {
+      const now = new Date();
+      let untilUtc: string | null = null;
+      if (preset === "oneHour") {
+        untilUtc = new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+      } else if (preset === "untilMorning") {
+        const target = new Date(
+          now.getFullYear(),
+          now.getMonth(),
+          now.getHours() < 8 ? now.getDate() : now.getDate() + 1,
+          8,
+          0,
+          0,
+          0
+        );
+        untilUtc = target.toISOString();
+      }
+      this.previewSettings = {
+        ...this.previewSettings,
+        notificationsPausedUntilUtc: untilUtc,
+      };
+      this.emitPreviewUpdates();
+      return { ok: true, data: { settings: { ...this.previewSettings } } };
+    }
+
+    return this.request<UpdateGlobalSettingsResultDto>(
+      "setNotificationPause",
+      { preset }
+    );
+  }
+
+  public async checkForUpdates(): Promise<RequestResult<UpdateCheckResultDto>> {
+    if (!isRunningInDesktopHost()) {
+      const t = getTranslations(this.activeLanguage, this.activePlatform);
+      return {
+        ok: false,
+        error: t.bridge.previewOnlyDesktop,
+      };
+    }
+
+    return this.request<UpdateCheckResultDto>("checkForUpdates");
+  }
+
+  public async openReleaseUrl(url: string): Promise<RequestResult<void>> {
+    if (!isRunningInDesktopHost()) {
+      const t = getTranslations(this.activeLanguage, this.activePlatform);
+      return {
+        ok: false,
+        error: t.bridge.previewBrowserOnlyDesktop,
+      };
+    }
+
+    return this.request<void>("openReleaseUrl", { url });
+  }
+
+  public async sendTestNotification(): Promise<
+    RequestResult<TestNotificationResultDto>
+  > {
+    if (!isRunningInDesktopHost()) {
+      const t = getTranslations(this.activeLanguage, this.activePlatform);
+      return {
+        ok: false,
+        error: t.bridge.previewOnlyDesktop,
+      };
+    }
+
+    return this.request<TestNotificationResultDto>("sendTestNotification");
   }
 
   public hideWindow(): void {
@@ -401,7 +498,7 @@ class MailCheckerBridge {
           ok: false,
           error: t.bridge.requestTimeout,
         });
-      }, REQUEST_TIMEOUT_MS);
+      }, type === "previewImport" || type === "exportSettings" ? 600_000 : REQUEST_TIMEOUT_MS);
 
       this.pending.set(requestId, {
         resolve: resolve as (result: RequestResult<unknown>) => void,
@@ -425,6 +522,7 @@ class MailCheckerBridge {
       state: this.buildPreviewState(),
       pendingAction: null,
       host: getDefaultHostCapabilities(),
+      appVersion: "1.3.0",
     };
   }
 
@@ -435,6 +533,8 @@ class MailCheckerBridge {
       activeMailboxCount: this.previewMailboxes.filter((m) => m.config.enabled)
         .length,
       isAnyChecking: false,
+      notificationsPausedUntilUtc:
+        this.previewSettings.notificationsPausedUntilUtc ?? null,
       mailboxes: this.previewMailboxes.map((m) => ({
         mailboxId: m.config.id,
         displayName: m.config.displayName || m.config.username,
@@ -449,6 +549,7 @@ class MailCheckerBridge {
         lastError: null,
         usingIdle: m.config.useIdle,
         hasError: false,
+        recentEvents: [],
       })),
     };
   }

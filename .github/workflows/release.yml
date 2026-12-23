@@ -529,6 +529,14 @@ jobs:
           NOTES_PATH="publish/release-notes.md"
 
           cat > "${NOTES_PATH}" <<'EOF'
+          ## What's new in __APP_VERSION__
+
+          - Review the last 25 connection events for each mailbox, including brief IMAP interruptions and recoveries during the current session.
+          - Pause alerts for one hour or until 08:00 local time. Checks and unread counts continue while alerts are paused.
+          - Open Settings from the gear icon to adjust tray menu size, send a test notification with sound or check for stable releases.
+          - Export mailbox order and preferences to JSON. Import replaces the current configuration after confirmation. Stored passwords are excluded from backups.
+          - Improved IMAP reconnection, settings persistence and Linux tray reliability.
+
           ## Release Assets
 
           ### Windows x64

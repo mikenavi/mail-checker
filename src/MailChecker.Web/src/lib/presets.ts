@@ -239,3 +239,70 @@ export function formatShortLocalTime(
     minute: "2-digit",
   });
 }
+
+export function formatEventLocalTime(
+  isoUtc: string,
+  language: AppLanguage = DEFAULT_LANGUAGE
+): string {
+  const date = new Date(isoUtc);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return date.toLocaleTimeString(language === "ru" ? "ru-RU" : "en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
+export function isNotificationPauseActive(
+  isoUtc: string | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!isoUtc) {
+    return false;
+  }
+  const targetMs = Date.parse(isoUtc);
+  return !Number.isNaN(targetMs) && targetMs > nowMs;
+}
+
+export function formatPauseUntil(
+  isoUtc: string | null | undefined,
+  language: AppLanguage = DEFAULT_LANGUAGE,
+  nowMs: number = Date.now()
+): string {
+  if (!isoUtc) {
+    return "";
+  }
+  const target = new Date(isoUtc);
+  if (Number.isNaN(target.getTime()) || target.getTime() <= nowMs) {
+    return "";
+  }
+
+  const now = new Date(nowMs);
+  const hh = String(target.getHours()).padStart(2, "0");
+  const mm = String(target.getMinutes()).padStart(2, "0");
+  const timePart = `${hh}:${mm}`;
+
+  const sameDay =
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate();
+  if (sameDay) {
+    return timePart;
+  }
+
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const isTomorrow =
+    target.getFullYear() === tomorrow.getFullYear() &&
+    target.getMonth() === tomorrow.getMonth() &&
+    target.getDate() === tomorrow.getDate();
+  if (isTomorrow) {
+    return language === "ru" ? `завтра ${timePart}` : `tomorrow ${timePart}`;
+  }
+
+  const dd = String(target.getDate()).padStart(2, "0");
+  const mo = String(target.getMonth() + 1).padStart(2, "0");
+  return `${dd}.${mo} ${timePart}`;
+}

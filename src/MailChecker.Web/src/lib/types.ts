@@ -44,6 +44,16 @@ export interface MailboxEntryDto {
   hasStoredPassword: boolean;
 }
 
+export type MailboxEventKind = "error" | "reconnect" | "recovered";
+
+export interface MailboxEventSnapshotDto {
+  id: number;
+  timestampUtc: string;
+  kind: MailboxEventKind;
+  reason: string;
+  outcome: string;
+}
+
 export interface MailboxSnapshotDto {
   mailboxId: string;
   displayName: string;
@@ -58,6 +68,7 @@ export interface MailboxSnapshotDto {
   lastError: string | null;
   usingIdle: boolean;
   hasError: boolean;
+  recentEvents?: MailboxEventSnapshotDto[];
 }
 
 export interface AggregatedMailStateDto {
@@ -66,17 +77,22 @@ export interface AggregatedMailStateDto {
   activeMailboxCount: number;
   isAnyChecking: boolean;
   mailboxes: MailboxSnapshotDto[];
+  notificationsPausedUntilUtc?: string | null;
 }
 
 export type AppSkin = "black" | "white" | "dark";
 
+export type NotificationPausePreset = "resume" | "oneHour" | "untilMorning";
+
 export interface GlobalSettingsDto {
   skin: AppSkin;
+  trayMenuSize: "small" | "medium" | "large";
   language: AppLanguage;
   pollIntervalSeconds: number;
   soundEnabled: boolean;
   systemNotificationsEnabled: boolean;
   launchOnStartup: boolean;
+  notificationsPausedUntilUtc?: string | null;
 }
 
 export type HostPlatform = "windows" | "linux";
@@ -99,6 +115,7 @@ export interface BootstrapPayload {
   state: AggregatedMailStateDto;
   pendingAction?: PendingAddMailboxAction | null;
   host?: HostCapabilitiesDto | null;
+  appVersion?: string;
 }
 
 export interface SettingsChangedPayload {
@@ -142,6 +159,7 @@ export interface DeleteMailboxResultDto {
 
 export interface UpdateGlobalSettingsPayload {
   skin?: AppSkin;
+  trayMenuSize?: GlobalSettingsDto["trayMenuSize"];
   language?: AppLanguage;
   pollIntervalSeconds?: number;
   soundEnabled?: boolean;
@@ -151,6 +169,30 @@ export interface UpdateGlobalSettingsPayload {
 
 export interface UpdateGlobalSettingsResultDto {
   settings: GlobalSettingsDto;
+}
+
+export type UpdateCheckStatus =
+  | "upToDate"
+  | "updateAvailable"
+  | "noStableRelease"
+  | "rateLimited"
+  | "timeout"
+  | "networkError"
+  | "invalidResponse";
+
+export interface UpdateCheckResultDto {
+  status: UpdateCheckStatus;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseUrl: string | null;
+  publishedAtUtc: string | null;
+  checkedAtUtc: string;
+  message: string;
+}
+
+export interface TestNotificationResultDto {
+  success: boolean;
+  errorMessage?: string | null;
 }
 
 export interface HostResponseMessage<T = unknown> {

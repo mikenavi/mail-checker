@@ -412,4 +412,437 @@ public sealed class MailMonitorCoordinatorTests
         Assert.Contains("Подключение успешно", ruTest.Message);
         Assert.Contains("IDLE поддерживается", ruTest.Message);
     }
+
+    [Fact]
+    public async Task IdleCommandRejected_DegradesImmediatelyToPollingWithoutLoginLoop()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+        var box = CreateMailbox("idle-reject", "Reject IDLE", ProviderPresets.CustomId, useIdle: true);
+        creds.SavePassword(box.Id, box.Username, "pwd");
+
+        var behavior = factory.Register(box.Id, new SyntheticMailboxBehavior(initialUnread: 3)
+        {
+            SupportsIdle = true,
+            PermanentIdleError = new ImapCheckException(ImapErrorCode.CommandRejected, isAuthError: false)
+        });
+
+        await using var coordinator = new MailMonitorCoordinator(
+            factory,
+            creds,
+            backoffPolicy: new ReconnectBackoffPolicy(
+                initialDelay: TimeSpan.FromMilliseconds(20),
+                maxDelay: TimeSpan.FromMilliseconds(50),
+                authErrorDelay: TimeSpan.FromSeconds(5)),
+            idleEventDebounce: TimeSpan.Zero);
+
+        coordinator.ApplySettings(new AppSettings
+        {
+            PollIntervalSeconds = 600,
+            Mailboxes = [box]
+        });
+
+        var polling = await WaitUntilStateAsync(coordinator, s =>
+            s.Mailboxes.Single().State == MailboxConnectionState.PollingReady);
+
+        Assert.Equal(0, polling.ErrorCount);
+        Assert.Equal(3, polling.TotalUnread);
+        Assert.False(polling.Mailboxes.Single().UsingIdle);
+        Assert.Equal(1, behavior.ConnectAttempts);
+        Assert.Equal(1, behavior.IdleCalls);
+
+        // Subsequent manual refresh stays in polling mode without retrying broken IDLE immediately.
+        behavior.SetCurrentUnread(5);
+        coordinator.TriggerManualRefreshAll();
+
+        var refreshed = await WaitUntilStateAsync(coordinator, s => s.TotalUnread == 5);
+        Assert.Equal(MailboxConnectionState.PollingReady, refreshed.Mailboxes.Single().State);
+        Assert.Equal(1, behavior.IdleCalls);
+        Assert.Equal(2, behavior.ConnectAttempts);
+    }
+
+    [Fact]
+    public async Task RepeatedImmediateIdleDrops_DegradesToPollingInsteadOfInfiniteLoginLoop()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+        var box = CreateMailbox("idle-flapping", "Flapping IDLE", ProviderPresets.GmailId, useIdle: true);
+        creds.SavePassword(box.Id, box.Username, "pwd");
+
+        var now = DateTimeOffset.UtcNow;
+        var behavior = factory.Register(box.Id, new SyntheticMailboxBehavior(initialUnread: 7)
+        {
+            SupportsIdle = true,
+            PermanentIdleError = new ImapCheckException(ImapErrorCode.IdleInterrupted, isAuthError: false)
+        });
+
+        await using var coordinator = new MailMonitorCoordinator(
+            factory,
+            creds,
+            backoffPolicy: new ReconnectBackoffPolicy(
+                initialDelay: TimeSpan.FromMilliseconds(20),
+                maxDelay: TimeSpan.FromMilliseconds(40),
+                authErrorDelay: TimeSpan.FromSeconds(5)),
+            idleEventDebounce: TimeSpan.Zero,
+            clock: () => now);
+
+        coordinator.ApplySettings(new AppSettings
+        {
+            PollIntervalSeconds = 600,
+            Mailboxes = [box]
+        });
+
+        var degraded = await WaitUntilStateAsync(coordinator, s =>
+            s.Mailboxes.Single().State == MailboxConnectionState.PollingReady);
+
+        Assert.Equal(0, degraded.ErrorCount);
+        Assert.Equal(7, degraded.TotalUnread);
+        Assert.False(degraded.Mailboxes.Single().UsingIdle);
+        // 1 initial attempt (quiet reconnect) + 1 backoff attempt + 1 final attempt -> degrades on 3rd failure.
+        Assert.Equal(3, behavior.ConnectAttempts);
+        Assert.Equal(3, behavior.IdleCalls);
+
+        // Give it a brief window to confirm no infinite login loop continues.
+        await Task.Delay(120);
+        Assert.Equal(3, behavior.ConnectAttempts);
+
+        // Advancing past cooldown re-probes IDLE once and drops straight back to polling if still broken.
+        now = now.AddMinutes(31);
+        behavior.SetCurrentUnread(8);
+        coordinator.TriggerManualRefreshAll();
+
+        var reprobed = await WaitUntilStateAsync(coordinator, s =>
+            s.TotalUnread == 8 && s.Mailboxes.Single().State == MailboxConnectionState.PollingReady);
+        Assert.Equal(4, behavior.ConnectAttempts);
+        Assert.Equal(4, behavior.IdleCalls);
+        Assert.Equal(0, reprobed.ErrorCount);
+    }
+
+    [Fact]
+    public async Task NonDegradableIdleFailure_DoesNotResetConsecutiveFailuresAfterStatus()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+        var box = CreateMailbox("idle-folder-err", "Folder Err", ProviderPresets.CustomId, useIdle: true);
+        creds.SavePassword(box.Id, box.Username, "pwd");
+
+        var behavior = factory.Register(box.Id, new SyntheticMailboxBehavior(initialUnread: 2)
+        {
+            SupportsIdle = true,
+            PermanentIdleError = new ImapCheckException(ImapErrorCode.FolderNotFound, isAuthError: false, argument: "INBOX")
+        });
+
+        await using var coordinator = new MailMonitorCoordinator(
+            factory,
+            creds,
+            backoffPolicy: new ReconnectBackoffPolicy(
+                initialDelay: TimeSpan.FromMilliseconds(20),
+                maxDelay: TimeSpan.FromMilliseconds(40),
+                authErrorDelay: TimeSpan.FromSeconds(5)),
+            idleEventDebounce: TimeSpan.Zero);
+
+        coordinator.ApplySettings(new AppSettings { Mailboxes = [box] });
+
+        // Previously STATUS reset consecutiveFailures to 0 every iteration, so ErrorCount never became 1.
+        var errored = await WaitUntilStateAsync(coordinator, s => s.ErrorCount == 1);
+        Assert.True(behavior.ConnectAttempts >= 3);
+        Assert.Equal(MailboxConnectionState.Error, errored.Mailboxes.Single().State);
+    }
+
+    [Fact]
+    public async Task ManualRefreshDuringIdle_FollowedByError_StillHonorsBackoffDelay()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+        var box = CreateMailbox("idle-refresh-backoff", "Backoff Box", ProviderPresets.GmailId, useIdle: true);
+        creds.SavePassword(box.Id, box.Username, "pwd");
+
+        var behavior = factory.Register(box.Id, new SyntheticMailboxBehavior(initialUnread: 1) { SupportsIdle = true });
+
+        await using var coordinator = new MailMonitorCoordinator(
+            factory,
+            creds,
+            backoffPolicy: new ReconnectBackoffPolicy(
+                initialDelay: TimeSpan.FromSeconds(15),
+                maxDelay: TimeSpan.FromSeconds(60),
+                authErrorDelay: TimeSpan.FromMinutes(5)),
+            idleEventDebounce: TimeSpan.Zero);
+
+        coordinator.ApplySettings(new AppSettings
+        {
+            PollIntervalSeconds = 600,
+            Mailboxes = [box]
+        });
+
+        await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 1);
+
+        // Fail the post-IDLE GetUnreadCountAsync triggered by a manual refresh.
+        behavior.EnqueueGetUnreadFailure(new ImapCheckException(ImapErrorCode.FolderUnreadUnavailable, argument: "INBOX"));
+        coordinator.TriggerManualRefreshAll();
+
+        await WaitUntilStateAsync(coordinator, s =>
+            s.Mailboxes.Single().State == MailboxConnectionState.Reconnecting);
+
+        // Previously stale iterationGen (0 != 1) caused WaitInterruptibleAsync to exit immediately and reconnect again.
+        await Task.Delay(200);
+        Assert.Equal(1, behavior.ConnectAttempts);
+    }
+
+    [Fact]
+    public async Task OldWorker_DoesNotPublishStateOrNotification_AfterDisableOrSettingsChange()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+        var box = CreateMailbox("stale-worker", "Stale Box", ProviderPresets.GmailId, useIdle: false);
+        creds.SavePassword(box.Id, box.Username, "pwd");
+
+        var enteredGetUnread = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseGetUnread = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstCall = 0;
+
+        var behavior = factory.Register(box.Id, new SyntheticMailboxBehavior(initialUnread: 1)
+        {
+            SupportsIdle = false,
+            OnBeforeGetUnreadAsync = async _ =>
+            {
+                if (Interlocked.Increment(ref firstCall) == 2)
+                {
+                    enteredGetUnread.TrySetResult(true);
+                    await releaseGetUnread.Task;
+                }
+            }
+        });
+
+        await using var coordinator = new MailMonitorCoordinator(factory, creds, idleEventDebounce: TimeSpan.Zero);
+
+        var notifications = new List<MailIncreaseNotification>();
+        coordinator.MailIncreased += (_, n) => notifications.Add(n);
+
+        coordinator.ApplySettings(new AppSettings
+        {
+            PollIntervalSeconds = 600,
+            Mailboxes = [box]
+        });
+
+        await WaitUntilStateAsync(coordinator, s =>
+            s.TotalUnread == 1 && s.Mailboxes.Single().State == MailboxConnectionState.PollingReady);
+
+        // Trigger a second check that returns unread = 99, and hold the old worker inside GetUnreadCountAsync.
+        behavior.SetCurrentUnread(99);
+        coordinator.TriggerManualRefreshAll();
+        await enteredGetUnread.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+        // Disable the mailbox while the old worker is mid-flight.
+        var disabled = box.Clone();
+        disabled.Enabled = false;
+        coordinator.ApplySettings(new AppSettings
+        {
+            PollIntervalSeconds = 600,
+            Mailboxes = [disabled]
+        });
+
+        Assert.Equal(MailboxConnectionState.Disabled, coordinator.CurrentState.Mailboxes.Single().State);
+        Assert.Equal(0, coordinator.CurrentState.TotalUnread);
+
+        // Release the old worker: it must NOT publish 99 unread or emit MailIncreased.
+        releaseGetUnread.TrySetResult(true);
+        await Task.Delay(150);
+
+        Assert.Equal(MailboxConnectionState.Disabled, coordinator.CurrentState.Mailboxes.Single().State);
+        Assert.Equal(0, coordinator.CurrentState.TotalUnread);
+        Assert.Empty(notifications);
+    }
+
+    [Fact]
+    public async Task DisabledMailbox_IdentityChange_ResetsBaselineOnReenable()
+    {
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+        var box = CreateMailbox("disabled-edit", "Work Box", ProviderPresets.GmailId, useIdle: false);
+        creds.SavePassword(box.Id, box.Username, "pwd");
+
+        var behavior = factory.Register(box.Id, new SyntheticMailboxBehavior(initialUnread: 5) { SupportsIdle = false });
+
+        await using var coordinator = new MailMonitorCoordinator(factory, creds, idleEventDebounce: TimeSpan.Zero);
+
+        var notifications = new List<MailIncreaseNotification>();
+        coordinator.MailIncreased += (_, n) => notifications.Add(n);
+
+        // 1. Initial check establishes baseline = 5.
+        coordinator.ApplySettings(new AppSettings { PollIntervalSeconds = 600, Mailboxes = [box] });
+        await WaitUntilStateAsync(coordinator, s => s.TotalUnread == 5);
+
+        // 2. Disable mailbox.
+        var disabled = box.Clone();
+        disabled.Enabled = false;
+        coordinator.ApplySettings(new AppSettings { PollIntervalSeconds = 600, Mailboxes = [disabled] });
+
+        // 3. While disabled, change folder name (also covers host/username case changes).
+        var editedDisabled = disabled.Clone();
+        editedDisabled.FolderName = "Archive";
+        coordinator.ApplySettings(new AppSettings { PollIntervalSeconds = 600, Mailboxes = [editedDisabled] });
+
+        // 4. Re-enable mailbox with a higher unread count on the new folder -> no false increase notification!
+        behavior.SetCurrentUnread(12);
+        var reenabled = editedDisabled.Clone();
+        reenabled.Enabled = true;
+        coordinator.ApplySettings(new AppSettings { PollIntervalSeconds = 600, Mailboxes = [reenabled] });
+
+        var state = await WaitUntilStateAsync(coordinator, s => s.TotalUnread == 12);
+        Assert.Equal(12, state.TotalUnread);
+        Assert.Empty(notifications);
+    }
+
+    [Fact]
+    public async Task ApplySettings_DoesNotCallCredentialStoreSynchronouslyOnCallerThread()
+    {
+        var callerThreadId = Environment.CurrentManagedThreadId;
+        var lookupThreadTcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var creds = new ThreadCapturingCredentialStore(lookupThreadTcs);
+        var factory = new SyntheticImapClientFactory();
+        var box = CreateMailbox("async-cred", "Async Cred", ProviderPresets.GmailId, useIdle: false);
+        factory.Register(box.Id, new SyntheticMailboxBehavior(initialUnread: 0) { SupportsIdle = false });
+
+        await using var coordinator = new MailMonitorCoordinator(factory, creds, idleEventDebounce: TimeSpan.Zero);
+
+        coordinator.ApplySettings(new AppSettings { PollIntervalSeconds = 600, Mailboxes = [box] });
+
+        var lookupThreadId = await lookupThreadTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.NotEqual(callerThreadId, lookupThreadId);
+    }
+
+    [Fact]
+    public async Task MailboxHistory_CapturesTransientIdleDropAndRecovery_WithoutLeakingSecrets()
+    {
+        const string secretPassword = "top-secret-app-password-777";
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+        var box = CreateMailbox("hist-1", "History Box", ProviderPresets.YandexId, useIdle: true);
+        creds.SavePassword(box.Id, box.Username, secretPassword);
+
+        var behavior = factory.Register(box.Id, new SyntheticMailboxBehavior(initialUnread: 2)
+        {
+            SupportsIdle = true,
+            ExpectedPassword = secretPassword
+        });
+
+        await using var coordinator = new MailMonitorCoordinator(
+            factory,
+            creds,
+            backoffPolicy: new ReconnectBackoffPolicy(
+                TimeSpan.FromMilliseconds(20),
+                TimeSpan.FromMilliseconds(40),
+                TimeSpan.FromSeconds(5)),
+            idleEventDebounce: TimeSpan.Zero);
+
+        coordinator.ApplySettings(new AppSettings { Mailboxes = [box] });
+        await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 1);
+        Assert.Empty(coordinator.CurrentState.Mailboxes.Single().Events);
+
+        // Transient IDLE drop clears automatically back to IdleListening, yet stays in session history.
+        behavior.TriggerIdleDrop();
+        var recovered = await WaitUntilStateAsync(coordinator, s =>
+            behavior.ConnectAttempts >= 2 &&
+            s.Mailboxes.Single().State == MailboxConnectionState.IdleListening &&
+            s.Mailboxes.Single().Events.Any(e => e.Kind == MailboxEventKind.Recovered));
+
+        var events = recovered.Mailboxes.Single().Events;
+        Assert.Equal(0, recovered.ErrorCount);
+        Assert.Null(recovered.Mailboxes.Single().LastError);
+        Assert.Contains(events, e => e.Kind == MailboxEventKind.Reconnect && e.Reason.Contains("IDLE", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(events, e => e.Kind == MailboxEventKind.Recovered);
+
+        // Custom error containing a registered password is scrubbed before entering history or LastError.
+        await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 2);
+        behavior.EnqueueConnectFailure(new ImapCheckException($"LOGIN user@example.test {secretPassword}", isAuthError: true));
+        behavior.TriggerIdleDrop();
+        var errored = await WaitUntilStateAsync(coordinator, s => s.Mailboxes.Single().State == MailboxConnectionState.AuthError);
+        var snap = errored.Mailboxes.Single();
+        Assert.DoesNotContain(secretPassword, snap.LastError ?? string.Empty, StringComparison.Ordinal);
+        Assert.All(snap.Events, ev =>
+        {
+            Assert.DoesNotContain(secretPassword, ev.Reason, StringComparison.Ordinal);
+            Assert.DoesNotContain(secretPassword, ev.Outcome, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task TemporaryPause_KeepsImapAndCountersActive_WithoutNotificationBurstOnResume()
+    {
+        var now = new DateTimeOffset(2026, 12, 24, 10, 0, 0, TimeSpan.Zero);
+        var creds = new InMemoryCredentialStore();
+        var factory = new SyntheticImapClientFactory();
+        var box = CreateMailbox("pause-box", "Paused Box", ProviderPresets.GmailId, useIdle: true);
+        creds.SavePassword(box.Id, box.Username, "pwd-pause");
+
+        var behavior = factory.Register(box.Id, new SyntheticMailboxBehavior(initialUnread: 1) { SupportsIdle = true });
+
+        await using var coordinator = new MailMonitorCoordinator(
+            factory,
+            creds,
+            idleEventDebounce: TimeSpan.Zero,
+            clock: () => now);
+
+        var notifications = new List<MailIncreaseNotification>();
+        var nextNotificationTcs = new TaskCompletionSource<MailIncreaseNotification>(TaskCreationOptions.RunContinuationsAsynchronously);
+        coordinator.MailIncreased += (_, n) =>
+        {
+            notifications.Add(n);
+            nextNotificationTcs.TrySetResult(n);
+        };
+
+        var settings = new AppSettings
+        {
+            SoundEnabled = true,
+            SystemNotificationsEnabled = true,
+            NotificationsPausedUntilUtc = now.AddHours(1),
+            Mailboxes = [box]
+        };
+
+        coordinator.ApplySettings(settings);
+        await WaitUntilStateAsync(coordinator, s => s.TotalUnread == 1 && s.Mailboxes.Single().State == MailboxConnectionState.IdleListening);
+        await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 1);
+
+        // Mail arrives during pause: unread updates to 4, zero notifications emitted.
+        behavior.TriggerServerPush(nextUnreadCount: 4);
+        var duringPause = await WaitUntilStateAsync(coordinator, s => s.TotalUnread == 4);
+        Assert.Equal(4, duringPause.TotalUnread);
+        await behavior.WaitForIdleEnteredAsync(expectedIdleCount: 2);
+        Assert.Empty(notifications);
+
+        // Early resume does not restart the worker and does not burst the old 3 messages.
+        var connectsBeforeResume = behavior.ConnectAttempts;
+        settings.NotificationsPausedUntilUtc = null;
+        coordinator.ApplySettings(settings);
+        Assert.Equal(connectsBeforeResume, behavior.ConnectAttempts);
+        Assert.Empty(notifications);
+
+        // Next arrival after resume notifies only for the new +1 delta.
+        behavior.TriggerServerPush(nextUnreadCount: 5);
+        var emitted = await nextNotificationTcs.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Single(notifications);
+        Assert.Equal(4, emitted.PreviousCount);
+        Assert.Equal(5, emitted.CurrentCount);
+        Assert.Equal(1, emitted.Delta);
+        Assert.True(emitted.ShouldPlaySound);
+        Assert.True(emitted.ShouldShowSystemNotification);
+    }
+
+    private sealed class ThreadCapturingCredentialStore(TaskCompletionSource<int> threadIdTcs)
+        : Core.Security.ICredentialStore
+    {
+        public void SavePassword(string mailboxId, string username, string password) { }
+
+        public bool TryGetPassword(string mailboxId, out string? password)
+        {
+            threadIdTcs.TrySetResult(Environment.CurrentManagedThreadId);
+            password = "pwd";
+            return true;
+        }
+
+        public bool HasPassword(string mailboxId) => true;
+
+        public void DeletePassword(string mailboxId) { }
+    }
 }

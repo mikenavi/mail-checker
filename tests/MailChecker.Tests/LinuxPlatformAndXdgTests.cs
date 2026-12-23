@@ -345,4 +345,49 @@ public sealed class LinuxPlatformAndXdgTests
             }
         }
     }
+
+    [Fact]
+    public void LinuxSoundNotifier_FallsBackWhenHelperExitsNonZero_AndUsesBeepWhenAllHelpersFail()
+    {
+        var attempts = new List<(string Exe, string[] Args)>();
+        var beepCount = 0;
+
+        var notifier = new LinuxSoundNotifier(
+            commandRunner: (exe, args) =>
+            {
+                attempts.Add((exe, args));
+                return false;
+            },
+            fileExists: path => path is "/tmp/custom.wav" or "/usr/share/sounds/freedesktop/stereo/message.oga",
+            beepFallback: () => beepCount++,
+            systemSoundCandidates: ["/usr/share/sounds/freedesktop/stereo/message.oga"],
+            runSynchronously: true);
+
+        notifier.PlayNewMailSound("/tmp/custom.wav");
+
+        // Custom wav tries pw-play -> paplay -> canberra-gtk-play -f -> aplay, then event sound, then system file, then beep.
+        Assert.Equal(
+            new[] { "pw-play", "paplay", "canberra-gtk-play", "aplay", "canberra-gtk-play", "pw-play", "paplay", "canberra-gtk-play" },
+            attempts.Select(a => a.Exe).ToArray());
+        Assert.Equal(1, beepCount);
+
+        // Stops immediately once a fallback helper succeeds (exit code 0 -> returns true) without beeping.
+        attempts.Clear();
+        beepCount = 0;
+        var succeedingNotifier = new LinuxSoundNotifier(
+            commandRunner: (exe, args) =>
+            {
+                attempts.Add((exe, args));
+                return exe == "paplay";
+            },
+            fileExists: path => path == "/usr/share/sounds/freedesktop/stereo/message.oga",
+            beepFallback: () => beepCount++,
+            systemSoundCandidates: ["/usr/share/sounds/freedesktop/stereo/message.oga"],
+            runSynchronously: true);
+
+        succeedingNotifier.PlayNewMailSound(null);
+
+        Assert.Equal(new[] { "canberra-gtk-play", "pw-play", "paplay" }, attempts.Select(a => a.Exe).ToArray());
+        Assert.Equal(0, beepCount);
+    }
 }

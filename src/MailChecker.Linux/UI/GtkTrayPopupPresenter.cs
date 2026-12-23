@@ -1,5 +1,4 @@
 using MailChecker.Core.Presets;
-using System.Runtime.InteropServices;
 using MailChecker.Core.Localization;
 using MailChecker.Core.Models;
 using MailChecker.Core.Services;
@@ -20,13 +19,16 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
     private readonly Action<bool> _onStatusIconEmbeddedChanged;
     private readonly bool _isX11;
 
-    private readonly List<Delegate> _popupDelegates = new();
-    private readonly List<Delegate> _statusIconDelegates = new();
-
+    private IntPtr _cssScreen;
     private IntPtr _cssProvider;
     private IntPtr _activeGtkMenu;
     private IntPtr _activeWaylandPopup;
+    private bool _activeWaylandPopupIsMailbox;
+    private long _waylandMailboxFocusOutAtMs = -1000;
     private IntPtr _statusIcon;
+    private nuint _statusIconButtonPressSignalId;
+    private nuint _statusIconPopupMenuSignalId;
+    private nuint _statusIconNotifyEmbeddedSignalId;
     private bool _statusIconActive;
     private bool _disposed;
 
@@ -48,11 +50,11 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
         _isX11 = GtkNative.IsX11Display();
 
         _cssProvider = GtkNative.gtk_css_provider_new();
-        var screen = GtkNative.gdk_screen_get_default();
-        if (screen != IntPtr.Zero && _cssProvider != IntPtr.Zero)
+        _cssScreen = GtkNative.gdk_screen_get_default();
+        if (_cssScreen != IntPtr.Zero && _cssProvider != IntPtr.Zero)
         {
             GtkNative.gtk_style_context_add_provider_for_screen(
-                screen,
+                _cssScreen,
                 _cssProvider,
                 GtkNative.GtkStyleProviderPriorityApplication);
         }
@@ -162,37 +164,20 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
                 return;
             }
 
-            GtkEventCallback onButtonPress = OnStatusIconButtonPress;
-            GtkStatusIconPopupMenuCallback onPopupMenu = OnStatusIconPopupMenu;
-            GObjectNotifyCallback onNotifyEmbedded = OnStatusIconNotifyEmbedded;
-
-            _statusIconDelegates.Add(onButtonPress);
-            _statusIconDelegates.Add(onPopupMenu);
-            _statusIconDelegates.Add(onNotifyEmbedded);
-
-            GLibNative.g_signal_connect_data(
+            _statusIconButtonPressSignalId = GLibNative.ConnectSignal(
                 _statusIcon,
                 "button-press-event",
-                Marshal.GetFunctionPointerForDelegate(onButtonPress),
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0);
+                new GtkEventCallback(OnStatusIconButtonPress));
 
-            GLibNative.g_signal_connect_data(
+            _statusIconPopupMenuSignalId = GLibNative.ConnectSignal(
                 _statusIcon,
                 "popup-menu",
-                Marshal.GetFunctionPointerForDelegate(onPopupMenu),
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0);
+                new GtkStatusIconPopupMenuCallback(OnStatusIconPopupMenu));
 
-            GLibNative.g_signal_connect_data(
+            _statusIconNotifyEmbeddedSignalId = GLibNative.ConnectSignal(
                 _statusIcon,
                 "notify::embedded",
-                Marshal.GetFunctionPointerForDelegate(onNotifyEmbedded),
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0);
+                new GObjectNotifyCallback(OnStatusIconNotifyEmbedded));
         }
 
         _statusIconActive = true;
@@ -236,13 +221,24 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
             return;
         }
 
-        var wasVisible = _activeWaylandPopup != IntPtr.Zero && GtkNative.gtk_widget_get_visible(_activeWaylandPopup) != 0;
-        ClosePopups();
-        if (wasVisible)
+        if (!_isX11 &&
+            _activeWaylandPopup == IntPtr.Zero &&
+            Environment.TickCount64 - _waylandMailboxFocusOutAtMs < 180)
         {
             return;
         }
 
+        var wasMailboxPopupVisible =
+            _activeWaylandPopup != IntPtr.Zero &&
+            _activeWaylandPopupIsMailbox &&
+            GtkNative.gtk_widget_get_visible(_activeWaylandPopup) != 0;
+        ClosePopups();
+        if (wasMailboxPopupVisible)
+        {
+            return;
+        }
+
+        _waylandMailboxFocusOutAtMs = -1000;
         var items = TrayMenuModelBuilder.BuildMailboxPopupItems(state, settings.Language);
         if (_isX11)
         {
@@ -250,7 +246,7 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
         }
         else
         {
-            ShowWaylandPopupWindow(items, settings, anchorX, anchorY);
+            ShowWaylandPopupWindow(items, settings, anchorX, anchorY, isMailboxPopup: true);
         }
     }
 
@@ -261,6 +257,7 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
             return;
         }
 
+        _waylandMailboxFocusOutAtMs = -1000;
         ClosePopups();
         var items = TrayMenuModelBuilder.BuildServiceMenuItems(settings, state);
         if (_isX11)
@@ -269,26 +266,38 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
         }
         else
         {
-            ShowWaylandPopupWindow(FlattenForCompactWindow(items), settings, anchorX, anchorY);
+            ShowWaylandPopupWindow(FlattenForCompactWindow(items), settings, anchorX, anchorY, isMailboxPopup: false);
         }
     }
 
     public void ClosePopups()
     {
-        if (_activeGtkMenu != IntPtr.Zero)
+        CloseGtkMenu(_activeGtkMenu);
+        CloseWaylandPopup(_activeWaylandPopup);
+    }
+
+    private void CloseGtkMenu(IntPtr menu)
+    {
+        if (menu == IntPtr.Zero || _activeGtkMenu != menu)
         {
-            GtkNative.gtk_menu_popdown(_activeGtkMenu);
-            GtkNative.gtk_widget_destroy(_activeGtkMenu);
-            _activeGtkMenu = IntPtr.Zero;
+            return;
         }
 
-        if (_activeWaylandPopup != IntPtr.Zero)
+        _activeGtkMenu = IntPtr.Zero;
+        GtkNative.gtk_menu_popdown(menu);
+        GtkNative.gtk_widget_destroy(menu);
+    }
+
+    private void CloseWaylandPopup(IntPtr popup)
+    {
+        if (popup == IntPtr.Zero || _activeWaylandPopup != popup)
         {
-            GtkNative.gtk_widget_destroy(_activeWaylandPopup);
-            _activeWaylandPopup = IntPtr.Zero;
+            return;
         }
 
-        _popupDelegates.Clear();
+        _activeWaylandPopup = IntPtr.Zero;
+        _activeWaylandPopupIsMailbox = false;
+        GtkNative.gtk_widget_destroy(popup);
     }
 
     private void ShowGtkMenu(IReadOnlyList<TrayMenuNode> items, string menuSize)
@@ -297,26 +306,18 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
         var menu = BuildGtkMenu(items, spec.IconSize96);
         _activeGtkMenu = menu;
 
-        GtkCallback0 onDeactivate = (_, _) =>
+        GLibNative.ConnectSignal(menu, "destroy", new GtkCallback0((_, _) =>
         {
-            GLibNative.PostToMainLoop(() =>
+            if (_activeGtkMenu == menu)
             {
-                if (_activeGtkMenu == menu)
-                {
-                    GtkNative.gtk_widget_destroy(menu);
-                    _activeGtkMenu = IntPtr.Zero;
-                    _popupDelegates.Clear();
-                }
-            });
-        };
-        _popupDelegates.Add(onDeactivate);
-        GLibNative.g_signal_connect_data(
-            menu,
-            "deactivate",
-            Marshal.GetFunctionPointerForDelegate(onDeactivate),
-            IntPtr.Zero,
-            IntPtr.Zero,
-            0);
+                _activeGtkMenu = IntPtr.Zero;
+            }
+        }));
+
+        GLibNative.ConnectSignal(menu, "deactivate", new GtkCallback0((_, _) =>
+        {
+            GLibNative.PostToMainLoop(() => CloseGtkMenu(menu));
+        }));
 
         GtkNative.gtk_widget_show_all(menu);
         // A D-Bus activation has no GdkEvent for gtk_menu_popup_at_pointer.
@@ -365,15 +366,13 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
             else if (node.ActionKind != TrayMenuActionKind.None)
             {
                 var captured = node;
-                GtkCallback0 onActivate = (_, _) => _onMenuAction(captured);
-                _popupDelegates.Add(onActivate);
-                GLibNative.g_signal_connect_data(
-                    menuItem,
-                    "activate",
-                    Marshal.GetFunctionPointerForDelegate(onActivate),
-                    IntPtr.Zero,
-                    IntPtr.Zero,
-                    0);
+                GLibNative.ConnectSignal(menuItem, "activate", new GtkCallback0((_, _) =>
+                {
+                    if (!_disposed)
+                    {
+                        _onMenuAction(captured);
+                    }
+                }));
             }
 
             GtkNative.gtk_menu_shell_append(menu, menuItem);
@@ -423,10 +422,21 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
         IReadOnlyList<TrayMenuNode> items,
         AppSettings settings,
         int anchorX,
-        int anchorY)
+        int anchorY,
+        bool isMailboxPopup)
     {
         var popup = GtkNative.gtk_window_new(GtkNative.GtkWindowToplevel);
         _activeWaylandPopup = popup;
+        _activeWaylandPopupIsMailbox = isMailboxPopup;
+
+        GLibNative.ConnectSignal(popup, "destroy", new GtkCallback0((_, _) =>
+        {
+            if (_activeWaylandPopup == popup)
+            {
+                _activeWaylandPopup = IntPtr.Zero;
+                _activeWaylandPopupIsMailbox = false;
+            }
+        }));
 
         GtkNative.gtk_window_set_title(popup, AppStrings.AppName(settings.Language));
         GtkNative.gtk_window_set_decorated(popup, 0);
@@ -526,19 +536,14 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
             GtkNative.gtk_container_add(btn, row);
 
             var captured = node;
-            GtkCallback0 onClick = (_, _) =>
+            GLibNative.ConnectSignal(btn, "clicked", new GtkCallback0((_, _) =>
             {
-                ClosePopups();
-                _onMenuAction(captured);
-            };
-            _popupDelegates.Add(onClick);
-            GLibNative.g_signal_connect_data(
-                btn,
-                "clicked",
-                Marshal.GetFunctionPointerForDelegate(onClick),
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0);
+                CloseWaylandPopup(popup);
+                if (!_disposed)
+                {
+                    _onMenuAction(captured);
+                }
+            }));
 
             GtkNative.gtk_box_pack_start(listBox, btn, 0, 0, 0);
         }
@@ -546,40 +551,33 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
         GtkNative.gtk_container_add(scrolled, listBox);
         GtkNative.gtk_container_add(popup, scrolled);
 
-        GtkEventCallback onFocusOut = (_, _, _) =>
+        GLibNative.ConnectSignal(popup, "focus-out-event", new GtkEventCallback((_, _, _) =>
         {
-            GLibNative.PostToMainLoop(ClosePopups);
+            GLibNative.PostToMainLoop(() =>
+            {
+                if (_activeWaylandPopup == popup)
+                {
+                    if (isMailboxPopup)
+                    {
+                        _waylandMailboxFocusOutAtMs = Environment.TickCount64;
+                    }
+
+                    CloseWaylandPopup(popup);
+                }
+            });
             return 0;
-        };
-        GtkEventCallback onKeyPress = (_, ev, _) =>
+        }));
+
+        GLibNative.ConnectSignal(popup, "key-press-event", new GtkEventCallback((_, ev, _) =>
         {
             if (GtkNative.gdk_event_get_keyval(ev, out var keyval) != 0 && keyval == GtkNative.GdkKeyEscape)
             {
-                ClosePopups();
+                CloseWaylandPopup(popup);
                 return 1;
             }
 
             return 0;
-        };
-
-        _popupDelegates.Add(onFocusOut);
-        _popupDelegates.Add(onKeyPress);
-
-        GLibNative.g_signal_connect_data(
-            popup,
-            "focus-out-event",
-            Marshal.GetFunctionPointerForDelegate(onFocusOut),
-            IntPtr.Zero,
-            IntPtr.Zero,
-            0);
-
-        GLibNative.g_signal_connect_data(
-            popup,
-            "key-press-event",
-            Marshal.GetFunctionPointerForDelegate(onKeyPress),
-            IntPtr.Zero,
-            IntPtr.Zero,
-            0);
+        }));
 
         GtkNative.gtk_widget_show_all(popup);
         GtkNative.gtk_window_present(popup);
@@ -664,15 +662,22 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
 
         if (_statusIcon != IntPtr.Zero)
         {
+            GLibNative.DisconnectSignal(_statusIcon, ref _statusIconButtonPressSignalId);
+            GLibNative.DisconnectSignal(_statusIcon, ref _statusIconPopupMenuSignalId);
+            GLibNative.DisconnectSignal(_statusIcon, ref _statusIconNotifyEmbeddedSignalId);
             GtkNative.gtk_status_icon_set_visible(_statusIcon, 0);
             GLibNative.g_object_unref(_statusIcon);
             _statusIcon = IntPtr.Zero;
         }
 
-        _statusIconDelegates.Clear();
-
         if (_cssProvider != IntPtr.Zero)
         {
+            if (_cssScreen != IntPtr.Zero)
+            {
+                GtkNative.gtk_style_context_remove_provider_for_screen(_cssScreen, _cssProvider);
+                _cssScreen = IntPtr.Zero;
+            }
+
             GLibNative.g_object_unref(_cssProvider);
             _cssProvider = IntPtr.Zero;
         }

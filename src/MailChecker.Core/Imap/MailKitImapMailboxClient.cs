@@ -15,6 +15,7 @@ namespace MailChecker.Core.Imap;
 public sealed class MailKitImapMailboxClient : IImapMailboxClient
 {
     private const int DefaultTimeoutMs = 20_000;
+    private static readonly TimeSpan IdleCancelGracePeriod = TimeSpan.FromSeconds(1);
 
     private readonly ImapClient _client;
     private IMailFolder? _activeFolder;
@@ -112,6 +113,20 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
                 isAuthError: false,
                 innerException: ex);
         }
+        catch (TimeoutException ex)
+        {
+            throw new ImapCheckException(
+                ImapErrorCode.NetworkError,
+                isAuthError: false,
+                innerException: ex);
+        }
+        catch (ServiceNotConnectedException ex)
+        {
+            throw new ImapCheckException(
+                ImapErrorCode.ConnectionInterrupted,
+                isAuthError: false,
+                innerException: ex);
+        }
     }
 
     public async Task<int> GetUnreadCountAsync(string folderName, CancellationToken cancellationToken)
@@ -149,7 +164,7 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
                 argument: folderName,
                 innerException: ex);
         }
-        catch (Exception ex) when (ex is ImapProtocolException or ServiceNotConnectedException or IOException or SocketException)
+        catch (Exception ex) when (ex is ImapProtocolException or ServiceNotConnectedException or IOException or SocketException or TimeoutException)
         {
             throw new ImapCheckException(
                 ImapErrorCode.ConnectionInterrupted,
@@ -164,20 +179,78 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
         CancellationToken wakeToken,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (wakeToken.IsCancellationRequested)
         {
             return IdleWakeReason.ManualRefresh;
         }
 
-        var folder = await ResolveFolderAsync(folderName, cancellationToken).ConfigureAwait(false);
-
-        if (!folder.IsOpen)
+        IMailFolder folder;
+        try
         {
-            await folder.OpenAsync(FolderAccess.ReadOnly, cancellationToken).ConfigureAwait(false);
+            folder = await ResolveFolderAsync(folderName, cancellationToken).ConfigureAwait(false);
+
+            if (!folder.IsOpen)
+            {
+                await folder.OpenAsync(FolderAccess.ReadOnly, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (FolderNotFoundException ex)
+        {
+            throw new ImapCheckException(
+                ImapErrorCode.FolderNotFound,
+                isAuthError: false,
+                argument: folderName,
+                innerException: ex);
+        }
+        catch (ImapCommandException ex)
+        {
+            throw new ImapCheckException(
+                ImapErrorCode.CommandRejected,
+                isAuthError: false,
+                innerException: ex);
+        }
+        catch (Exception ex) when (ex is ImapProtocolException or ServiceNotConnectedException or IOException or SocketException or TimeoutException)
+        {
+            throw new ImapCheckException(
+                ImapErrorCode.IdleInterrupted,
+                isAuthError: false,
+                innerException: ex);
         }
 
         using var doneCts = CancellationTokenSource.CreateLinkedTokenSource(wakeToken);
         doneCts.CancelAfter(maxIdleDuration);
+
+        // On TLS streams, cancelling the operational token first can abort SslStream.ReadAsync
+        // mid-frame before DONE is sent. Signal doneToken first to send DONE cleanly and only
+        // cancel the operational token after a short grace period if the remote server is hung.
+        using var opCts = new CancellationTokenSource();
+        using var cancelRegistration = cancellationToken.Register(static state =>
+        {
+            var (done, op) = ((CancellationTokenSource, CancellationTokenSource))state!;
+            try
+            {
+                done.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // IDLE already completed.
+            }
+
+            try
+            {
+                op.CancelAfter(IdleCancelGracePeriod);
+            }
+            catch (ObjectDisposedException)
+            {
+                // IDLE already completed.
+            }
+        }, (doneCts, opCts));
 
         var serverEventTriggered = 0;
 
@@ -208,7 +281,7 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
         {
             if (!doneCts.IsCancellationRequested)
             {
-                await _client.IdleAsync(doneCts.Token, cancellationToken).ConfigureAwait(false);
+                await _client.IdleAsync(doneCts.Token, opCts.Token).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -217,9 +290,16 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
         }
         catch (OperationCanceledException)
         {
-            throw;
+            throw new OperationCanceledException(cancellationToken);
         }
-        catch (Exception ex) when (ex is ImapProtocolException or ImapCommandException or ServiceNotConnectedException or IOException or SocketException)
+        catch (ImapCommandException ex)
+        {
+            throw new ImapCheckException(
+                ImapErrorCode.CommandRejected,
+                isAuthError: false,
+                innerException: ex);
+        }
+        catch (Exception ex) when (ex is ImapProtocolException or ServiceNotConnectedException or IOException or SocketException or TimeoutException)
         {
             throw new ImapCheckException(
                 ImapErrorCode.IdleInterrupted,
@@ -232,6 +312,8 @@ public sealed class MailKitImapMailboxClient : IImapMailboxClient
             folder.MessageExpunged -= OnMessageExpunged;
             folder.MessageFlagsChanged -= OnMessageFlagsChanged;
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (Volatile.Read(ref serverEventTriggered) == 1)
         {

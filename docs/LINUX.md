@@ -24,7 +24,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 Use `apt` (recommended over raw `dpkg -i` so system runtime dependencies are resolved automatically):
 
 ```bash
-sudo apt install ./mailchecker_1.2.0_amd64.deb
+sudo apt install ./mailchecker_1.3.0_amd64.deb
 ```
 
 What the `.deb` package installs:
@@ -51,8 +51,8 @@ sudo apt remove mailchecker
 Extract and run directly from any directory:
 
 ```bash
-tar -xzf mailchecker-1.2.0-linux-x64.tar.gz
-cd mailchecker-1.2.0-linux-x64
+tar -xzf mailchecker-1.3.0-linux-x64.tar.gz
+cd mailchecker-1.3.0-linux-x64
 ./mailchecker
 ```
 
@@ -144,7 +144,7 @@ Useful script options:
 Useful options (works on native Linux and WSL):
 
 - `--output-dir <dir>` — write packages and `SHA256SUMS.linux` to a custom directory (default: `publish/linux-release`).
-- `--source-date-epoch <sec>` — pin archive/package timestamps for reproducible builds (for example, `--source-date-epoch "$(git log -1 --format=%ct v1.2.0)"`; defaults to `$SOURCE_DATE_EPOCH` or the `HEAD` commit timestamp).
+- `--source-date-epoch <sec>` — pin archive/package timestamps for reproducible builds (for example, `--source-date-epoch "$(git log -1 --format=%ct v1.3.0)"`; defaults to `$SOURCE_DATE_EPOCH` or the `HEAD` commit timestamp).
 - `--skip-web` — reuse an already-built `src/MailChecker.Web/dist/index.html` and `src/MailChecker.Web/obj/bundled-npm-packages.json`.
 - `--binary <path>` — package an already-built self-contained single-file `linux-x64` `mailchecker` binary without re-running `scripts/linux-build.sh`.
 - `--dotnet-root <dir>` — point to a custom `.NET 10 SDK` directory when `dotnet` is not installed globally on `PATH`.
@@ -172,7 +172,8 @@ Useful options (works on native Linux and WSL):
   - The frontend is served exclusively from embedded resources over the custom scheme `mailchecker://app.mailchecker.local/index.html` with no local HTTP server.
   - External navigations, popups, downloads, permission requests, DevTools, and context menus outside text inputs are blocked; `index.html` embeds a strict CSP (`default-src 'none'; connect-src 'none'; ...`).
   - Incoming `window.webkit.messageHandlers.mailchecker` IPC messages are accepted only from the trusted origin `mailchecker://app.mailchecker.local/`.
-  - Webmail URLs are validated by `WebUrlValidator` (`http://` and `https://`) and opened in the system browser via `xdg-open` / `gio open` without invoking a shell.
+  - Webmail URLs are validated by `WebUrlValidator` (`http://` and `https://`) and opened in the system browser via `xdg-open` / `gio open` without invoking a shell. Manual update checks in Settings query public GitHub Releases (`mikenavi/mail-checker`) from the host process only when requested, send no mailbox data, and only open trusted `https://github.com/mikenavi/mail-checker/releases...` links.
+  - Explicit **Test notification** in Settings uses the existing `org.freedesktop.Notifications` D-Bus notifier and `LinuxSoundNotifier` without changing saved settings or unread counters. Per-mailbox connection history stays in memory for the current session only.
 
 ## System Tray Behavior Across Desktop Environments
 
@@ -180,7 +181,7 @@ Useful options (works on native Linux and WSL):
    - Uses `org.kde.StatusNotifierItem` (`/StatusNotifierItem`) + `com.canonical.dbusmenu` (`/MenuBar`) with a dynamically rendered transparent origami-bird icon (white normally, red on error) and an unread dot in the bottom-right corner (orange for 1–9, red for 10+, hidden at 0).
    - **Left click (`Activate`)**: opens the mailbox list (native `GtkMenu` on X11; compact GTK popup window on Wayland that closes on click, `Escape`, or focus loss).
    - **Middle click (`SecondaryActivate`)**: opens the first enabled mailbox in order with unread mail and a webmail URL; if none matches, opens the mailbox list.
-   - **Right click (`Menu` / `ContextMenu`)**: opens the utility menu (`Check now`, `Manage mailboxes…`, `Sound & notifications`, `Launch on login`, `Menu size`, `Language`, `Theme` (`Black`, `White`, `Dark`), `Exit`) plus a `Mailboxes` submenu as a fallback.
+   - **Right click (`Menu` / `ContextMenu`)**: opens the utility menu (`Check now`, `Manage mailboxes…`, `Sound & notifications`, `Pause alerts` (`For 1 hour`, `Until 08:00`) / one-click `Resume alerts`, `Launch on login`, `Language`, `Theme` (`Black`, `White`, `Dark`), `Exit`) plus a `Mailboxes` submenu as a fallback.
 2. **GNOME / Ubuntu (with AppIndicator / KStatusNotifierItem extension)**:
    - The GNOME extension typically opens `com.canonical.dbusmenu` on any click instead of calling `Activate`, so when GNOME, Ubuntu, Unity, Pantheon, or Budgie is detected, the mailbox list is automatically placed at the top of `DBusMenu` above the utility actions. Middle click (`SecondaryActivate`) works wherever the extension forwards it.
 3. **Minimal X11 environments without `StatusNotifierWatcher` (i3, Openbox, Awesome, etc.)**:
@@ -195,4 +196,4 @@ Useful options (works on native Linux and WSL):
 - If `libwebkit2gtk-4.1-0` (or `4.0`) is not installed, the settings window displays a native GTK fallback screen with package installation instructions and **Retry** / **Exit Mail Checker** buttons while background IMAP checking and the system tray continue working.
 - If no Secret Service daemon is running (for example, a minimal window manager without `gnome-keyring-daemon` or KWallet), saving and reading passwords is intentionally blocked with no plaintext file fallback.
 - Whether clicking a system notification opens webmail (`ActionInvoked`) depends on notification action support in the desktop environment's notification daemon (supported in GNOME Shell, KDE Plasma, dunst, mako, and XFCE notifyd).
-- The tray menu size setting (`Small` / `Medium` / `Large`) applies to native GTK menus and the mailbox list popup; the appearance of the system `DBusMenu` is rendered by the desktop panel itself.
+- The tray menu size in Settings (`Small` / `Medium` / `Large`) applies to native GTK menus and the mailbox list popup; the appearance of the system `DBusMenu` is rendered by the desktop panel itself.

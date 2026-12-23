@@ -161,8 +161,45 @@ public sealed class LinuxTrayAndIconTests
         Assert.Contains("Ящики (5)", mailboxesSubmenu.Label, StringComparison.Ordinal);
 
         var indexed = TrayMenuModelBuilder.IndexNodes(kdeRoot);
-        Assert.Contains(indexed.Values, n => n.ActionKind == TrayMenuActionKind.SetMenuSize && n.ActionArg == TrayMenuSizes.Medium && n.IsChecked);
         Assert.Contains(indexed.Values, n => n.ActionKind == TrayMenuActionKind.SetLanguage && n.ActionArg == AppLanguages.Russian && n.IsChecked);
+    }
+
+    [Fact]
+    public void TrayMenuModelBuilder_IncludesPauseSubmenuAndResumeItemWhenPaused_InEnAndRu()
+    {
+        var tz = TimeZoneInfo.CreateCustomTimeZone("TestUtc", TimeSpan.Zero, "UTC", "UTC");
+        var now = new DateTimeOffset(2026, 12, 24, 10, 0, 0, TimeSpan.Zero);
+        var state = CreateSampleState();
+
+        var unpausedSettings = new AppSettings { Language = AppLanguages.English };
+        var unpausedItems = TrayMenuModelBuilder.BuildServiceMenuItems(unpausedSettings, state, now, tz);
+        Assert.DoesNotContain(unpausedItems, n => n.ActionKind == TrayMenuActionKind.ResumeNotifications);
+        var pauseSubmenu = Assert.Single(unpausedItems, n => n.Label == AppStrings.TrayMenuPauseAlerts(AppLanguages.English));
+        Assert.NotNull(pauseSubmenu.Children);
+        Assert.Contains(pauseSubmenu.Children!, c => c.ActionKind == TrayMenuActionKind.PauseNotificationsOneHour);
+        Assert.Contains(pauseSubmenu.Children!, c => c.ActionKind == TrayMenuActionKind.PauseNotificationsUntilMorning);
+
+        var pausedEn = new AppSettings
+        {
+            Language = AppLanguages.English,
+            NotificationsPausedUntilUtc = now.AddHours(1)
+        };
+        var pausedEnItems = TrayMenuModelBuilder.BuildServiceMenuItems(pausedEn, state, now, tz);
+        var resumeEn = Assert.Single(pausedEnItems, n => n.ActionKind == TrayMenuActionKind.ResumeNotifications);
+        Assert.Contains("11:00", resumeEn.Label, StringComparison.Ordinal);
+
+        var pausedRu = new AppSettings
+        {
+            Language = AppLanguages.Russian,
+            NotificationsPausedUntilUtc = new DateTimeOffset(2026, 12, 25, 8, 0, 0, TimeSpan.Zero)
+        };
+        var pausedRuItems = TrayMenuModelBuilder.BuildServiceMenuItems(pausedRu, state, now, tz);
+        var resumeRu = Assert.Single(pausedRuItems, n => n.ActionKind == TrayMenuActionKind.ResumeNotifications);
+        Assert.Contains("завтра 08:00", resumeRu.Label, StringComparison.Ordinal);
+
+        // Expired pause does not show the Resume item.
+        var expiredItems = TrayMenuModelBuilder.BuildServiceMenuItems(pausedEn, state, now.AddHours(2), tz);
+        Assert.DoesNotContain(expiredItems, n => n.ActionKind == TrayMenuActionKind.ResumeNotifications);
     }
 
     [Fact]
@@ -266,6 +303,75 @@ public sealed class LinuxTrayAndIconTests
         Assert.Equal(16, BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16, 4)));
         Assert.Equal(16, BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20, 4)));
         Assert.Equal("IEND", System.Text.Encoding.ASCII.GetString(png, png.Length - 8, 4));
+    }
+
+    [Fact]
+    public void StatusNotifierRegistrationState_WatcherBeforeNameAcquired_RegistersOnceAndRequiresRealHost()
+    {
+        var state = new StatusNotifierRegistrationState("org.kde.StatusNotifierItem-42-1", "/StatusNotifierItem");
+
+        // Watcher appears before bus name ownership resolves -> must NOT register yet and must NOT claim available.
+        var (arg1, gen1, avail1) = state.OnWatcherAppeared();
+        Assert.Null(arg1);
+        Assert.Null(avail1);
+        Assert.False(state.IsAvailable);
+
+        // Bus name acquired -> sends a SINGLE registration using the well-known service name.
+        var (arg2, gen2) = state.OnBusNameAcquired();
+        Assert.Equal("org.kde.StatusNotifierItem-42-1", arg2);
+        Assert.Equal(gen1, gen2);
+        Assert.False(state.IsAvailable);
+
+        // Registration fails -> never claims tray available.
+        var (queryOnFail, availOnFail) = state.OnRegisterCompleted(gen2, succeeded: false);
+        Assert.False(queryOnFail);
+        Assert.Null(availOnFail);
+        Assert.False(state.IsAvailable);
+
+        // Watcher restarts -> single new registration with incremented generation.
+        Assert.Null(state.OnWatcherVanished());
+        var (arg3, gen3, _) = state.OnWatcherAppeared();
+        Assert.Equal("org.kde.StatusNotifierItem-42-1", arg3);
+        Assert.True(gen3 > gen2);
+
+        // Stale reply from old generation is ignored.
+        var (staleQuery, staleAvail) = state.OnRegisterCompleted(gen2, succeeded: true);
+        Assert.False(staleQuery);
+        Assert.Null(staleAvail);
+
+        // Current registration succeeds, but watcher reports IsStatusNotifierHostRegistered == false.
+        var (shouldQuery, availBeforeHost) = state.OnRegisterCompleted(gen3, succeeded: true);
+        Assert.True(shouldQuery);
+        Assert.Null(availBeforeHost);
+        Assert.Null(state.OnHostRegisteredPropertyResult(gen3, isHostRegistered: false));
+        Assert.False(state.IsAvailable);
+
+        // Host later attaches -> flips to available.
+        Assert.Equal(true, state.OnHostRegisteredSignal());
+        Assert.True(state.IsAvailable);
+
+        // Watcher vanishes -> flips back to unavailable.
+        Assert.Equal(false, state.OnWatcherVanished());
+        Assert.False(state.IsAvailable);
+    }
+
+    [Fact]
+    public void StatusNotifierRegistrationState_NameLostFallsBackToObjectPath_AndMinimalWatcherFallsBackToAvailable()
+    {
+        var state = new StatusNotifierRegistrationState("org.kde.StatusNotifierItem-42-1", "/StatusNotifierItem");
+
+        var (argBefore, _, _) = state.OnWatcherAppeared();
+        Assert.Null(argBefore);
+
+        var (argAfterLost, gen) = state.OnBusNameLost();
+        Assert.Equal("/StatusNotifierItem", argAfterLost);
+
+        var (shouldQuery, _) = state.OnRegisterCompleted(gen, succeeded: true);
+        Assert.True(shouldQuery);
+
+        // Properties.Get failure (null) falls back to trusting successful registration.
+        Assert.Equal(true, state.OnHostRegisteredPropertyResult(gen, isHostRegistered: null));
+        Assert.True(state.IsAvailable);
     }
 
     private static (int R, int G, int B, int A) GetPixel(byte[] rgba, int size, int x, int y)

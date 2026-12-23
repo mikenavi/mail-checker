@@ -6,6 +6,7 @@ using MailChecker.Core.Models;
 using MailChecker.Core.Presets;
 using MailChecker.Core.Security;
 using MailChecker.Core.Services;
+using MailChecker.Core.Storage;
 
 namespace MailChecker.Core.WebView;
 
@@ -39,21 +40,37 @@ public sealed class WebViewBridge : IDisposable
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
     };
 
+    private sealed record PendingImport(string Token, AppSettings Current, AppSettings Next, List<string> Removed);
+    private PendingImport? _pendingImport;
+    private readonly Func<bool, Task<string?>>? _chooseBackupFile;
     private readonly ICredentialStore _credentialStore;
     private readonly IWebLauncher _webLauncher;
     private readonly MailMonitorCoordinator _coordinator;
     private readonly IAppLogger _logger;
     private readonly Action<AppSettings, string?, string?> _onSettingsCommitted;
+    private readonly Func<AppSettings, string?, string?, Task>? _onSettingsCommittedAsync;
+    private readonly Action<Action>? _dispatchToUi;
     private readonly Action _onHideWindow;
     private readonly Action<string> _postJsonToUi;
     private readonly Action? _onQuitApplication;
+    private readonly IUpdateChecker _updateChecker;
+    private readonly bool _ownsUpdateChecker;
+    private readonly Func<string, Task<TestNotificationResult>>? _sendTestNotificationAsync;
+    private readonly Func<DateTimeOffset> _clock;
+    private readonly TimeZoneInfo _localTimeZone;
+
+    private readonly object _sync = new();
+    private readonly SemaphoreSlim _mutationGate = new(1, 1);
+    private readonly Dictionary<string, bool> _hasPasswordCache = new(StringComparer.OrdinalIgnoreCase);
 
     private AppSettings _settings;
     private AggregatedMailState _latestState;
     private WebViewHostCapabilities _hostCapabilities;
     private bool _isUiReady;
+    private long _uiGeneration;
     private string? _pendingAddMailboxPresetId;
     private CancellationTokenSource? _testConnectionCts;
+    private CancellationTokenSource? _updateCheckCts;
     private bool _disposed;
 
     public WebViewBridge(
@@ -67,7 +84,14 @@ public sealed class WebViewBridge : IDisposable
         Action onHideWindow,
         Action<string> postJsonToUi,
         WebViewHostCapabilities? hostCapabilities = null,
-        Action? onQuitApplication = null)
+        Action? onQuitApplication = null,
+        Func<AppSettings, string?, string?, Task>? onSettingsCommittedAsync = null,
+        Action<Action>? dispatchToUi = null,
+        Func<bool, Task<string?>>? chooseBackupFile = null,
+        IUpdateChecker? updateChecker = null,
+        Func<string, Task<TestNotificationResult>>? sendTestNotificationAsync = null,
+        Func<DateTimeOffset>? clock = null,
+        TimeZoneInfo? localTimeZone = null)
     {
         _settings = initialSettings.Clone();
         _settings.Normalize();
@@ -77,36 +101,56 @@ public sealed class WebViewBridge : IDisposable
         _coordinator = coordinator;
         _logger = logger;
         _onSettingsCommitted = onSettingsCommitted;
+        _onSettingsCommittedAsync = onSettingsCommittedAsync;
+        _dispatchToUi = dispatchToUi;
+        _chooseBackupFile = chooseBackupFile;
         _onHideWindow = onHideWindow;
         _postJsonToUi = postJsonToUi;
         _hostCapabilities = hostCapabilities ?? WebViewHostCapabilities.CreateDefault();
         _onQuitApplication = onQuitApplication;
+        _ownsUpdateChecker = updateChecker is null;
+        _updateChecker = updateChecker ?? new GitHubReleaseUpdateChecker();
+        _sendTestNotificationAsync = sendTestNotificationAsync;
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _localTimeZone = localTimeZone ?? TimeZoneInfo.Local;
     }
 
     public void UpdateHostCapabilities(WebViewHostCapabilities capabilities)
     {
         ArgumentNullException.ThrowIfNull(capabilities);
-        if (_disposed || _hostCapabilities == capabilities)
+        bool shouldSend;
+        lock (_sync)
         {
-            return;
+            if (_disposed || _hostCapabilities == capabilities)
+            {
+                return;
+            }
+
+            _hostCapabilities = capabilities;
+            shouldSend = _isUiReady;
         }
 
-        _hostCapabilities = capabilities;
-        if (_isUiReady)
+        if (shouldSend)
         {
-            SendEvent("hostStateChanged", _hostCapabilities);
+            SendEvent("hostStateChanged", capabilities);
         }
     }
 
     public void UpdateLiveState(AggregatedMailState state)
     {
-        if (_disposed)
+        bool shouldSend;
+        lock (_sync)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _latestState = state;
+            shouldSend = _isUiReady;
         }
 
-        _latestState = state;
-        if (_isUiReady)
+        if (shouldSend)
         {
             SendEvent("stateChanged", MapState(state));
         }
@@ -114,100 +158,181 @@ public sealed class WebViewBridge : IDisposable
 
     public void SyncAutoStartToggle(bool enabled)
     {
-        if (_disposed)
+        SettingsChangedPayloadDto? payload = null;
+        lock (_sync)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _settings.LaunchOnStartup = enabled;
+            if (_isUiReady)
+            {
+                payload = BuildSettingsChangedPayloadUnsafe();
+            }
         }
 
-        _settings.LaunchOnStartup = enabled;
-        if (_isUiReady)
+        if (payload is not null)
         {
-            SendSettingsChanged();
+            SendEvent("settingsChanged", payload);
         }
     }
 
-    public void SyncGlobalNotificationToggles(bool soundEnabled, bool systemNotificationsEnabled)
+    public void SyncGlobalNotificationToggles(
+        bool soundEnabled,
+        bool systemNotificationsEnabled,
+        bool? restoreSoundEnabled = null,
+        bool? restoreSystemNotificationsEnabled = null)
     {
-        if (_disposed)
+        SettingsChangedPayloadDto? payload = null;
+        lock (_sync)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _settings.SoundEnabled = soundEnabled;
+            _settings.SystemNotificationsEnabled = systemNotificationsEnabled;
+            _settings.RestoreSoundEnabled = restoreSoundEnabled;
+            _settings.RestoreSystemNotificationsEnabled = restoreSystemNotificationsEnabled;
+            _settings.Normalize();
+            if (_isUiReady)
+            {
+                payload = BuildSettingsChangedPayloadUnsafe();
+            }
         }
 
-        _settings.SoundEnabled = soundEnabled;
-        _settings.SystemNotificationsEnabled = systemNotificationsEnabled;
-        if (_isUiReady)
+        if (payload is not null)
         {
-            SendSettingsChanged();
+            SendEvent("settingsChanged", payload);
         }
     }
 
     public void SyncLanguage(string language)
     {
-        if (_disposed)
+        SettingsChangedPayloadDto? settingsPayload = null;
+        AggregatedMailStateDto? statePayload = null;
+        lock (_sync)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _settings.Language = AppLanguages.Normalize(language);
+            _latestState = _coordinator.CurrentState;
+            if (_isUiReady)
+            {
+                settingsPayload = BuildSettingsChangedPayloadUnsafe();
+                statePayload = MapState(_latestState);
+            }
         }
 
-        _settings.Language = AppLanguages.Normalize(language);
-        _latestState = _coordinator.CurrentState;
-        if (_isUiReady)
+        if (settingsPayload is not null)
         {
-            SendSettingsChanged();
-            SendEvent("stateChanged", MapState(_latestState));
+            SendEvent("settingsChanged", settingsPayload);
+        }
+
+        if (statePayload is not null)
+        {
+            SendEvent("stateChanged", statePayload);
         }
     }
 
     public void SyncTheme(AppSkin skin)
     {
-        if (_disposed)
+        SettingsChangedPayloadDto? payload = null;
+        lock (_sync)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _settings.Skin = skin;
+            if (_isUiReady)
+            {
+                payload = BuildSettingsChangedPayloadUnsafe();
+            }
         }
 
-        _settings.Skin = skin;
-        if (_isUiReady)
+        if (payload is not null)
         {
-            SendSettingsChanged();
+            SendEvent("settingsChanged", payload);
         }
     }
 
-    public void SyncTrayMenuSize(string menuSize)
+    public void SyncNotificationsPausedUntil(DateTimeOffset? pausedUntilUtc)
     {
-        if (_disposed)
+        SettingsChangedPayloadDto? settingsPayload = null;
+        AggregatedMailStateDto? statePayload = null;
+        lock (_sync)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _settings.NotificationsPausedUntilUtc = pausedUntilUtc?.ToUniversalTime();
+            _latestState = _coordinator.CurrentState;
+            if (_isUiReady)
+            {
+                settingsPayload = BuildSettingsChangedPayloadUnsafe();
+                statePayload = MapState(_latestState);
+            }
         }
 
-        _settings.TrayMenuSize = TrayMenuSizes.Normalize(menuSize);
+        if (settingsPayload is not null)
+        {
+            SendEvent("settingsChanged", settingsPayload);
+        }
+
+        if (statePayload is not null)
+        {
+            SendEvent("stateChanged", statePayload);
+        }
     }
 
     public void RequestAddMailboxFlow(string presetId)
     {
-        if (_disposed)
+        var normalizedPreset = ProviderPresets.GetById(presetId).Id;
+        bool shouldSend;
+        lock (_sync)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            shouldSend = _isUiReady;
+            if (!shouldSend)
+            {
+                _pendingAddMailboxPresetId = normalizedPreset;
+            }
         }
 
-        var normalizedPreset = ProviderPresets.GetById(presetId).Id;
-        if (_isUiReady)
+        if (shouldSend)
         {
             SendEvent("command", new HostCommandDto("addMailbox", normalizedPreset));
-        }
-        else
-        {
-            _pendingAddMailboxPresetId = normalizedPreset;
         }
     }
 
     public void ResetUiReady()
     {
         CancelActiveConnectionTest();
-        _isUiReady = false;
+        CancelActiveUpdateCheck();
+        lock (_sync)
+        {
+            _isUiReady = false;
+            _uiGeneration++;
+        }
     }
 
     public async Task HandleIncomingMessageAsync(string rawMessage)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(rawMessage))
+        if (IsDisposed || string.IsNullOrWhiteSpace(rawMessage))
         {
             return;
         }
@@ -241,11 +366,11 @@ public sealed class WebViewBridge : IDisposable
             switch (envelope.Type)
             {
                 case "ready":
-                    HandleReady();
+                    await HandleReadyAsync();
                     break;
 
                 case "saveMailbox":
-                    HandleSaveMailbox(requestId, envelope.Payload);
+                    await HandleSaveMailboxAsync(requestId, envelope.Payload);
                     break;
 
                 case "testConnection":
@@ -253,11 +378,11 @@ public sealed class WebViewBridge : IDisposable
                     break;
 
                 case "moveMailbox":
-                    HandleMoveMailbox(requestId, envelope.Payload);
+                    await HandleMoveMailboxAsync(requestId, envelope.Payload);
                     break;
 
                 case "deleteMailbox":
-                    HandleDeleteMailbox(requestId, envelope.Payload);
+                    await HandleDeleteMailboxAsync(requestId, envelope.Payload);
                     break;
 
                 case "refreshAll":
@@ -273,8 +398,31 @@ public sealed class WebViewBridge : IDisposable
                     HandleOpenWebmail(requestId, envelope.Payload);
                     break;
 
+                case "exportSettings":
+                case "previewImport":
+                    await ChooseBackupAsync(requestId, envelope.Type == "exportSettings");
+                    break;
+                case "replaceSettings":
+                    await ReplaceSettingsAsync(requestId, envelope.Payload);
+                    break;
                 case "updateGlobalSettings":
-                    HandleUpdateGlobalSettings(requestId, envelope.Payload);
+                    await HandleUpdateGlobalSettingsAsync(requestId, envelope.Payload);
+                    break;
+
+                case "setNotificationPause":
+                    await HandleSetNotificationPauseAsync(requestId, envelope.Payload);
+                    break;
+
+                case "checkForUpdates":
+                    await HandleCheckForUpdatesAsync(requestId);
+                    break;
+
+                case "openReleaseUrl":
+                    HandleOpenReleaseUrl(requestId, envelope.Payload);
+                    break;
+
+                case "sendTestNotification":
+                    await HandleSendTestNotificationAsync(requestId);
                     break;
 
                 case "hideWindow":
@@ -282,7 +430,13 @@ public sealed class WebViewBridge : IDisposable
                     break;
 
                 case "quitApplication":
-                    if (_hostCapabilities.CanExitFromWindow && _onQuitApplication is not null)
+                    bool canQuit;
+                    lock (_sync)
+                    {
+                        canQuit = !_disposed && _hostCapabilities.CanExitFromWindow;
+                    }
+
+                    if (canQuit && _onQuitApplication is not null)
                     {
                         _onQuitApplication();
                     }
@@ -290,7 +444,7 @@ public sealed class WebViewBridge : IDisposable
 
                 default:
                     _logger.Warn($"IPC: rejected unknown command '{SanitizeCommandName(envelope.Type)}'.");
-                    SendError(requestId, AppStrings.BridgeUnsupportedCommand(_settings.Language));
+                    SendError(requestId, AppStrings.BridgeUnsupportedCommand(CurrentLanguage));
                     break;
             }
         }
@@ -302,103 +456,219 @@ public sealed class WebViewBridge : IDisposable
         catch (Exception ex)
         {
             _logger.Error($"IPC: failed to process command '{SanitizeCommandName(envelope.Type)}'.", ex);
-            SendError(requestId, envelope.Type is "saveMailbox" or "deleteMailbox" or "moveMailbox" or "updateGlobalSettings"
-                ? AppStrings.BridgeSaveSettingsFailed(_settings.Language)
-                : AppStrings.BridgeInternalError(_settings.Language));
+            var language = CurrentLanguage;
+            SendError(requestId, envelope.Type is "saveMailbox" or "deleteMailbox" or "moveMailbox" or "updateGlobalSettings" or "replaceSettings" or "setNotificationPause"
+                ? AppStrings.BridgeSaveSettingsFailed(language)
+                : AppStrings.BridgeInternalError(language));
         }
     }
 
-    private void HandleReady()
+    private bool IsDisposed
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _disposed;
+            }
+        }
+    }
+
+    private string CurrentLanguage
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _settings.Language;
+            }
+        }
+    }
+
+    private async Task HandleReadyAsync()
     {
         CancelActiveConnectionTest();
-        _isUiReady = true;
 
-        PendingActionDto? pending = null;
-        if (!string.IsNullOrWhiteSpace(_pendingAddMailboxPresetId))
+        long uiGen;
+        List<string> mailboxIds;
+        lock (_sync)
         {
-            pending = new PendingActionDto("addMailbox", _pendingAddMailboxPresetId);
-            _pendingAddMailboxPresetId = null;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _isUiReady = true;
+            uiGen = _uiGeneration;
+            mailboxIds = _settings.Mailboxes.Select(m => m.Id).ToList();
         }
 
-        var bootstrap = new BootstrapPayloadDto(
-            Settings: MapGlobalSettings(_settings),
-            Presets: ProviderPresets.GetAll(_settings.Language).Select(MapPreset).ToList(),
-            Mailboxes: BuildMailboxEntries(),
-            State: MapState(_latestState),
-            PendingAction: pending,
-            Host: _hostCapabilities);
+        // Probe OS credential store off the UI/GTK main thread (libsecret sync calls use D-Bus).
+        var probedPasswords = await Task.Run(() => ProbeStoredPasswordFlags(mailboxIds)).ConfigureAwait(false);
+
+        BootstrapPayloadDto? bootstrap;
+        lock (_sync)
+        {
+            if (_disposed || !_isUiReady || _uiGeneration != uiGen)
+            {
+                return;
+            }
+
+            foreach (var (id, hasPassword) in probedPasswords)
+            {
+                _hasPasswordCache[id] = hasPassword;
+            }
+
+            PendingActionDto? pending = null;
+            if (!string.IsNullOrWhiteSpace(_pendingAddMailboxPresetId))
+            {
+                pending = new PendingActionDto("addMailbox", _pendingAddMailboxPresetId);
+                _pendingAddMailboxPresetId = null;
+            }
+
+            bootstrap = new BootstrapPayloadDto(
+                Settings: MapGlobalSettings(_settings),
+                Presets: ProviderPresets.GetAll(_settings.Language).Select(MapPreset).ToList(),
+                Mailboxes: BuildMailboxEntriesUnsafe(),
+                State: MapState(_latestState),
+                PendingAction: pending,
+                Host: _hostCapabilities,
+                AppVersion: _updateChecker.CurrentVersion);
+        }
 
         SendEvent("bootstrap", bootstrap);
     }
 
-    private void HandleSaveMailbox(string? requestId, JsonElement? payloadElement)
+    private async Task HandleSaveMailboxAsync(string? requestId, JsonElement? payloadElement)
     {
-        if (!TryDeserializePayload(payloadElement, out SaveMailboxPayload? payload) || payload?.Config is null)
+        await _mutationGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            SendError(requestId, AppStrings.BridgeInvalidMailboxParams(_settings.Language));
-            return;
-        }
-
-        var enteredPassword = payload.Password;
-        if (!string.IsNullOrEmpty(enteredPassword))
-        {
-            _logger.RegisterSecret(enteredPassword);
-        }
-
-        var isNew = payload.IsNew;
-        MailboxConfig? existing = null;
-        if (!isNew)
-        {
-            if (string.IsNullOrWhiteSpace(payload.Config.Id))
+            if (IsDisposed)
             {
-                SendError(requestId, AppStrings.BridgeEditMailboxIdRequired(_settings.Language));
                 return;
             }
 
-            existing = _settings.Mailboxes.FirstOrDefault(
-                m => string.Equals(m.Id, payload.Config.Id, StringComparison.OrdinalIgnoreCase));
-
-            if (existing is null)
+            var language = CurrentLanguage;
+            if (!TryDeserializePayload(payloadElement, out SaveMailboxPayload? payload) || payload?.Config is null)
             {
-                SendError(requestId, AppStrings.BridgeEditMailboxNotFound(_settings.Language));
+                SendError(requestId, AppStrings.BridgeInvalidMailboxParams(language));
                 return;
             }
+
+            var enteredPassword = payload.Password;
+            if (!string.IsNullOrEmpty(enteredPassword))
+            {
+                _logger.RegisterSecret(enteredPassword);
+            }
+
+            var isNew = payload.IsNew;
+            MailboxConfig? existing = null;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                language = _settings.Language;
+                if (!isNew)
+                {
+                    if (string.IsNullOrWhiteSpace(payload.Config.Id))
+                    {
+                        SendError(requestId, AppStrings.BridgeEditMailboxIdRequired(language));
+                        return;
+                    }
+
+                    existing = _settings.Mailboxes.FirstOrDefault(
+                        m => string.Equals(m.Id, payload.Config.Id, StringComparison.OrdinalIgnoreCase))?.Clone();
+
+                    if (existing is null)
+                    {
+                        SendError(requestId, AppStrings.BridgeEditMailboxNotFound(language));
+                        return;
+                    }
+                }
+            }
+
+            var config = BuildMailboxConfig(payload.Config, existing?.Id ?? Guid.NewGuid().ToString("N"));
+            var canReuseStoredPassword = await CanReuseStoredPasswordAsync(isNew, existing, config).ConfigureAwait(false);
+
+            var validation = MailboxValidator.Validate(config, enteredPassword, canReuseStoredPassword, language);
+            if (!validation.IsValid)
+            {
+                SendError(requestId, validation.Errors[0], validation.Errors);
+                return;
+            }
+
+            AppSettings next;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                next = _settings.Clone();
+                if (existing is null)
+                {
+                    next.Mailboxes.Add(config);
+                }
+                else
+                {
+                    var index = next.Mailboxes.FindIndex(
+                        m => string.Equals(m.Id, existing.Id, StringComparison.OrdinalIgnoreCase));
+                    if (index < 0)
+                    {
+                        SendError(requestId, AppStrings.BridgeEditMailboxNotFound(_settings.Language));
+                        return;
+                    }
+
+                    next.Mailboxes[index] = config;
+                }
+            }
+
+            await CommitSettingsAsync(next, config.Id, enteredPassword).ConfigureAwait(false);
+
+            SettingsChangedPayloadDto settingsPayload;
+            AggregatedMailStateDto statePayload;
+            string savedMessage;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                // Preserve any concurrent non-mailbox tray updates synced while save was running.
+                var merged = _settings.Clone();
+                merged.Mailboxes = next.Mailboxes.Select(m => m.Clone()).ToList();
+                merged.Normalize();
+                _settings = merged;
+                _latestState = _coordinator.CurrentState;
+                _hasPasswordCache[config.Id] = !string.IsNullOrEmpty(enteredPassword) || canReuseStoredPassword;
+
+                settingsPayload = BuildSettingsChangedPayloadUnsafe();
+                statePayload = MapState(_latestState);
+                savedMessage = AppStrings.BridgeMailboxSaved(_settings.Language);
+            }
+
+            SendEvent("settingsChanged", settingsPayload);
+            SendEvent("stateChanged", statePayload);
+            SendOk(requestId, new SaveMailboxResultDto(config.Id, savedMessage));
         }
-
-        var config = BuildMailboxConfig(payload.Config, existing?.Id ?? Guid.NewGuid().ToString("N"));
-        var canReuseStoredPassword = CanReuseStoredPassword(isNew, existing, config);
-
-        var validation = MailboxValidator.Validate(config, enteredPassword, canReuseStoredPassword, _settings.Language);
-        if (!validation.IsValid)
+        finally
         {
-            SendError(requestId, validation.Errors[0], validation.Errors);
-            return;
+            _mutationGate.Release();
         }
-
-        var next = _settings.Clone();
-        if (existing is null)
-        {
-            next.Mailboxes.Add(config);
-        }
-        else
-        {
-            next.Mailboxes[_settings.Mailboxes.IndexOf(existing)] = config;
-        }
-
-        _onSettingsCommitted(next, config.Id, enteredPassword);
-        _settings = next;
-        _latestState = _coordinator.CurrentState;
-
-        SendSettingsChanged();
-        SendEvent("stateChanged", MapState(_latestState));
-        SendOk(requestId, new SaveMailboxResultDto(config.Id, AppStrings.BridgeMailboxSaved(_settings.Language)));
     }
 
     private async Task HandleTestConnectionAsync(string? requestId, JsonElement? payloadElement)
     {
+        var language = CurrentLanguage;
         if (!TryDeserializePayload(payloadElement, out TestConnectionPayload? payload) || payload?.Config is null)
         {
-            SendError(requestId, AppStrings.BridgeInvalidTestParams(_settings.Language));
+            SendError(requestId, AppStrings.BridgeInvalidTestParams(language));
             return;
         }
 
@@ -410,10 +680,21 @@ public sealed class WebViewBridge : IDisposable
 
         var isNew = payload.IsNew;
         MailboxConfig? existing = null;
-        if (!isNew && !string.IsNullOrWhiteSpace(payload.Config.Id))
+        long uiGen;
+        lock (_sync)
         {
-            existing = _settings.Mailboxes.FirstOrDefault(
-                m => string.Equals(m.Id, payload.Config.Id, StringComparison.OrdinalIgnoreCase));
+            if (_disposed)
+            {
+                return;
+            }
+
+            language = _settings.Language;
+            uiGen = _uiGeneration;
+            if (!isNew && !string.IsNullOrWhiteSpace(payload.Config.Id))
+            {
+                existing = _settings.Mailboxes.FirstOrDefault(
+                    m => string.Equals(m.Id, payload.Config.Id, StringComparison.OrdinalIgnoreCase))?.Clone();
+            }
         }
 
         // For new mailboxes use a fresh temporary ID so an attacker cannot probe another stored credential.
@@ -422,9 +703,9 @@ public sealed class WebViewBridge : IDisposable
             : Guid.NewGuid().ToString("N");
 
         var config = BuildMailboxConfig(payload.Config, candidateId);
-        var canReuseStoredPassword = CanReuseStoredPassword(isNew, existing, config);
+        var canReuseStoredPassword = await CanReuseStoredPasswordAsync(isNew, existing, config).ConfigureAwait(false);
 
-        var validation = MailboxValidator.Validate(config, enteredPassword, canReuseStoredPassword, _settings.Language);
+        var validation = MailboxValidator.Validate(config, enteredPassword, canReuseStoredPassword, language);
         if (!validation.IsValid)
         {
             SendError(requestId, validation.Errors[0], validation.Errors);
@@ -434,13 +715,24 @@ public sealed class WebViewBridge : IDisposable
         // Defense in depth: never reuse a stored password if host or username changed.
         if (!canReuseStoredPassword && string.IsNullOrEmpty(enteredPassword))
         {
-            SendError(requestId, AppStrings.ConnectionTestPasswordRequired(_settings.Language));
+            SendError(requestId, AppStrings.ConnectionTestPasswordRequired(language));
             return;
         }
 
-        CancelActiveConnectionTest();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-        _testConnectionCts = cts;
+        CancellationTokenSource? previous;
+        lock (_sync)
+        {
+            if (_disposed || _uiGeneration != uiGen)
+            {
+                return;
+            }
+
+            previous = _testConnectionCts;
+            _testConnectionCts = cts;
+        }
+
+        TryCancelCts(previous);
 
         try
         {
@@ -448,11 +740,14 @@ public sealed class WebViewBridge : IDisposable
                 config,
                 string.IsNullOrEmpty(enteredPassword) ? null : enteredPassword,
                 cts.Token,
-                _settings.Language);
+                language).ConfigureAwait(false);
 
-            if (_disposed)
+            lock (_sync)
             {
-                return;
+                if (_disposed || _uiGeneration != uiGen)
+                {
+                    return;
+                }
             }
 
             SendOk(
@@ -465,87 +760,205 @@ public sealed class WebViewBridge : IDisposable
         }
         finally
         {
-            if (ReferenceEquals(_testConnectionCts, cts))
+            lock (_sync)
             {
-                _testConnectionCts = null;
+                if (ReferenceEquals(_testConnectionCts, cts))
+                {
+                    _testConnectionCts = null;
+                }
             }
         }
     }
 
     private sealed record MoveMailboxPayload(string? MailboxId, string? TargetId);
 
-    private void HandleMoveMailbox(string? requestId, JsonElement? payloadElement)
+    private async Task HandleMoveMailboxAsync(string? requestId, JsonElement? payloadElement)
     {
-        if (!TryDeserializePayload(payloadElement, out MoveMailboxPayload? payload) ||
-            string.IsNullOrWhiteSpace(payload?.MailboxId) || string.IsNullOrWhiteSpace(payload.TargetId))
-        {
-            SendError(requestId, AppStrings.BridgeMailboxIdRequired(_settings.Language));
-            return;
-        }
-
-        var from = _settings.Mailboxes.FindIndex(m => m.Id == payload.MailboxId);
-        var to = _settings.Mailboxes.FindIndex(m => m.Id == payload.TargetId);
-        if (from < 0 || to < 0)
-        {
-            SendError(requestId, AppStrings.BridgeMailboxNotFound(_settings.Language));
-            return;
-        }
-
-        if (from != to)
-        {
-            var next = _settings.Clone();
-            var mailbox = next.Mailboxes[from];
-            next.Mailboxes.RemoveAt(from);
-            next.Mailboxes.Insert(to, mailbox);
-            _onSettingsCommitted(next, null, null);
-            _settings = next;
-            _latestState = _coordinator.CurrentState;
-            SendSettingsChanged();
-            SendEvent("stateChanged", MapState(_latestState));
-        }
-        SendOk(requestId);
-    }
-
-    private void HandleDeleteMailbox(string? requestId, JsonElement? payloadElement)
-    {
-        if (!TryDeserializePayload(payloadElement, out MailboxIdPayload? payload) ||
-            string.IsNullOrWhiteSpace(payload?.MailboxId))
-        {
-            SendError(requestId, AppStrings.BridgeMailboxIdRequired(_settings.Language));
-            return;
-        }
-
-        var existing = _settings.Mailboxes.FirstOrDefault(
-            m => string.Equals(m.Id, payload.MailboxId, StringComparison.OrdinalIgnoreCase));
-
-        if (existing is null)
-        {
-            SendError(requestId, AppStrings.BridgeMailboxNotFound(_settings.Language));
-            return;
-        }
-
-        CancelActiveConnectionTest();
-        var next = _settings.Clone();
-        next.Mailboxes.RemoveAll(m => m.Id == existing.Id);
-        _onSettingsCommitted(next, null, null);
-        _settings = next;
+        await _mutationGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            _credentialStore.DeletePassword(existing.Id);
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            if (!TryDeserializePayload(payloadElement, out MoveMailboxPayload? payload) ||
+                string.IsNullOrWhiteSpace(payload?.MailboxId) || string.IsNullOrWhiteSpace(payload.TargetId))
+            {
+                SendError(requestId, AppStrings.BridgeMailboxIdRequired(CurrentLanguage));
+                return;
+            }
+
+            AppSettings? next = null;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                var from = _settings.Mailboxes.FindIndex(
+                    m => string.Equals(m.Id, payload.MailboxId, StringComparison.OrdinalIgnoreCase));
+                var to = _settings.Mailboxes.FindIndex(
+                    m => string.Equals(m.Id, payload.TargetId, StringComparison.OrdinalIgnoreCase));
+                if (from < 0 || to < 0)
+                {
+                    SendError(requestId, AppStrings.BridgeMailboxNotFound(_settings.Language));
+                    return;
+                }
+
+                if (from != to)
+                {
+                    next = _settings.Clone();
+                    var mailbox = next.Mailboxes[from];
+                    next.Mailboxes.RemoveAt(from);
+                    next.Mailboxes.Insert(to, mailbox);
+                }
+            }
+
+            if (next is not null)
+            {
+                await CommitSettingsAsync(next, null, null).ConfigureAwait(false);
+
+                SettingsChangedPayloadDto settingsPayload;
+                AggregatedMailStateDto statePayload;
+                lock (_sync)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    var merged = _settings.Clone();
+                    merged.Mailboxes = next.Mailboxes.Select(m => m.Clone()).ToList();
+                    merged.Normalize();
+                    _settings = merged;
+                    _latestState = _coordinator.CurrentState;
+                    settingsPayload = BuildSettingsChangedPayloadUnsafe();
+                    statePayload = MapState(_latestState);
+                }
+
+                SendEvent("settingsChanged", settingsPayload);
+                SendEvent("stateChanged", statePayload);
+            }
+
+            SendOk(requestId);
         }
-        catch (Exception ex)
+        finally
         {
-            _logger.Error("Mailbox removed, but deleting its stored password failed.", ex);
-            SendSettingsChanged();
-            SendError(requestId, AppStrings.BridgeMailboxDeletedPasswordFailed(_settings.Language));
-            return;
+            _mutationGate.Release();
         }
+    }
 
-        _latestState = _coordinator.CurrentState;
+    private async Task HandleDeleteMailboxAsync(string? requestId, JsonElement? payloadElement)
+    {
+        await _mutationGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
 
-        SendSettingsChanged();
-        SendEvent("stateChanged", MapState(_latestState));
-        SendOk(requestId, new DeleteMailboxResultDto(existing.Id));
+            if (!TryDeserializePayload(payloadElement, out MailboxIdPayload? payload) ||
+                string.IsNullOrWhiteSpace(payload?.MailboxId))
+            {
+                SendError(requestId, AppStrings.BridgeMailboxIdRequired(CurrentLanguage));
+                return;
+            }
+
+            MailboxConfig? existing;
+            AppSettings next;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                existing = _settings.Mailboxes.FirstOrDefault(
+                    m => string.Equals(m.Id, payload.MailboxId, StringComparison.OrdinalIgnoreCase))?.Clone();
+
+                if (existing is null)
+                {
+                    SendError(requestId, AppStrings.BridgeMailboxNotFound(_settings.Language));
+                    return;
+                }
+
+                next = _settings.Clone();
+                next.Mailboxes.RemoveAll(m => string.Equals(m.Id, existing.Id, StringComparison.OrdinalIgnoreCase));
+            }
+
+            CancelActiveConnectionTest();
+            await CommitSettingsAsync(next, null, null).ConfigureAwait(false);
+
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                var merged = _settings.Clone();
+                merged.Mailboxes.RemoveAll(m => string.Equals(m.Id, existing.Id, StringComparison.OrdinalIgnoreCase));
+                merged.Normalize();
+                _settings = merged;
+                _latestState = _coordinator.CurrentState;
+            }
+
+            try
+            {
+                await Task.Run(() => _credentialStore.DeletePassword(existing.Id)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("Mailbox removed, but deleting its stored password failed.", ex);
+
+                SettingsChangedPayloadDto failSettingsPayload;
+                AggregatedMailStateDto failStatePayload;
+                string failMessage;
+                lock (_sync)
+                {
+                    if (_disposed)
+                    {
+                        return;
+                    }
+
+                    _latestState = _coordinator.CurrentState;
+                    failSettingsPayload = BuildSettingsChangedPayloadUnsafe();
+                    failStatePayload = MapState(_latestState);
+                    failMessage = AppStrings.BridgeMailboxDeletedPasswordFailed(_settings.Language);
+                }
+
+                SendEvent("settingsChanged", failSettingsPayload);
+                SendEvent("stateChanged", failStatePayload);
+                SendError(requestId, failMessage);
+                return;
+            }
+
+            SettingsChangedPayloadDto settingsPayload;
+            AggregatedMailStateDto statePayload;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _hasPasswordCache.Remove(existing.Id);
+                _latestState = _coordinator.CurrentState;
+                settingsPayload = BuildSettingsChangedPayloadUnsafe();
+                statePayload = MapState(_latestState);
+            }
+
+            SendEvent("settingsChanged", settingsPayload);
+            SendEvent("stateChanged", statePayload);
+            SendOk(requestId, new DeleteMailboxResultDto(existing.Id));
+        }
+        finally
+        {
+            _mutationGate.Release();
+        }
     }
 
     private void HandleRefreshMailbox(string? requestId, JsonElement? payloadElement)
@@ -553,16 +966,22 @@ public sealed class WebViewBridge : IDisposable
         if (!TryDeserializePayload(payloadElement, out MailboxIdPayload? payload) ||
             string.IsNullOrWhiteSpace(payload?.MailboxId))
         {
-            SendError(requestId, AppStrings.BridgeMailboxIdRequired(_settings.Language));
+            SendError(requestId, AppStrings.BridgeMailboxIdRequired(CurrentLanguage));
             return;
         }
 
-        var exists = _settings.Mailboxes.Any(
-            m => string.Equals(m.Id, payload.MailboxId, StringComparison.OrdinalIgnoreCase));
+        bool exists;
+        string language;
+        lock (_sync)
+        {
+            language = _settings.Language;
+            exists = _settings.Mailboxes.Any(
+                m => string.Equals(m.Id, payload.MailboxId, StringComparison.OrdinalIgnoreCase));
+        }
 
         if (!exists)
         {
-            SendError(requestId, AppStrings.BridgeMailboxNotFound(_settings.Language));
+            SendError(requestId, AppStrings.BridgeMailboxNotFound(language));
             return;
         }
 
@@ -572,61 +991,423 @@ public sealed class WebViewBridge : IDisposable
 
     private void HandleOpenWebmail(string? requestId, JsonElement? payloadElement)
     {
+        var language = CurrentLanguage;
         if (!TryDeserializePayload(payloadElement, out OpenWebmailPayload? payload) || payload is null)
         {
-            SendError(requestId, AppStrings.BridgeOpenWebmailMissingUrl(_settings.Language));
+            SendError(requestId, AppStrings.BridgeOpenWebmailMissingUrl(language));
             return;
         }
 
         var url = payload.Url;
         if (string.IsNullOrWhiteSpace(url) && !string.IsNullOrWhiteSpace(payload.MailboxId))
         {
-            url = _settings.Mailboxes
-                .FirstOrDefault(m => string.Equals(m.Id, payload.MailboxId, StringComparison.OrdinalIgnoreCase))
-                ?.WebmailUrl;
+            lock (_sync)
+            {
+                url = _settings.Mailboxes
+                    .FirstOrDefault(m => string.Equals(m.Id, payload.MailboxId, StringComparison.OrdinalIgnoreCase))
+                    ?.WebmailUrl;
+            }
         }
 
         if (!_webLauncher.TryOpen(url, out var error))
         {
-            SendError(requestId, error ?? AppStrings.BridgeOpenWebmailSpecifyUrl(_settings.Language));
+            SendError(requestId, error ?? AppStrings.BridgeOpenWebmailSpecifyUrl(language));
             return;
         }
 
         SendOk(requestId);
     }
 
-    private void HandleUpdateGlobalSettings(string? requestId, JsonElement? payloadElement)
+    private async Task ChooseBackupAsync(string? requestId, bool export)
     {
-        if (!TryDeserializePayload(payloadElement, out UpdateGlobalSettingsPayload? payload) || payload is null)
+        if (_chooseBackupFile is null || string.IsNullOrEmpty(requestId)) return;
+        try
         {
-            SendError(requestId, AppStrings.BridgeInvalidGlobalSettings(_settings.Language));
+            if (!export)
+            {
+                lock (_sync) _pendingImport = null;
+            }
+            var path = await _chooseBackupFile(export).ConfigureAwait(false);
+            if (path is null)
+            {
+                SendOk(requestId, new { canceled = true });
+                return;
+            }
+
+            AppSettings current;
+            AppSettings snapshot;
+            lock (_sync)
+            {
+                if (_disposed) return;
+                current = _settings;
+                snapshot = current.Clone();
+            }
+            if (export)
+            {
+                await Task.Run(() => SettingsBackup.Export(path, snapshot)).ConfigureAwait(false);
+                SendOk(requestId, new { canceled = false });
+                return;
+            }
+
+            var next = await Task.Run(() => SettingsBackup.Read(path, snapshot)).ConfigureAwait(false);
+            var token = Guid.NewGuid().ToString("N");
+            var ids = next.Mailboxes.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var removed = snapshot.Mailboxes.Where(m => !ids.Contains(m.Id)).Select(m => m.Id).ToList();
+            var missing = 0;
+            lock (_sync)
+            {
+                foreach (var m in next.Mailboxes)
+                {
+                    if (!_hasPasswordCache.GetValueOrDefault(m.Id))
+                    {
+                        m.Enabled = false;
+                        missing++;
+                    }
+                }
+                _pendingImport = new(token, current, next, removed);
+            }
+            SendOk(requestId, new { token, count = next.Mailboxes.Count, removed = removed.Count, missing,
+                launchOnStartup = next.LaunchOnStartup });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            SendError(requestId, AppStrings.BackupFailed(export, CurrentLanguage));
+        }
+    }
+
+    private async Task ReplaceSettingsAsync(string? requestId, JsonElement? payload)
+    {
+        await _mutationGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            PendingImport plan;
+            lock (_sync)
+            {
+                if (_disposed) return;
+                if (_pendingImport is not { } pending || pending.Current != _settings ||
+                    payload is not { ValueKind: JsonValueKind.Object } body ||
+                    !body.TryGetProperty("token", out var token) || token.ValueKind != JsonValueKind.String ||
+                    token.GetString() != pending.Token)
+                {
+                    SendError(requestId, AppStrings.BackupFailed(false, _settings.Language));
+                    return;
+                }
+                plan = pending;
+                _pendingImport = null;
+            }
+
+            CancelActiveConnectionTest();
+            await CommitSettingsAsync(plan.Next, null, null).ConfigureAwait(false);
+            SettingsChangedPayloadDto settingsPayload;
+            AggregatedMailStateDto statePayload;
+            lock (_sync)
+            {
+                _settings = plan.Next;
+                foreach (var id in plan.Removed) _hasPasswordCache.Remove(id);
+                _latestState = _coordinator.CurrentState;
+                settingsPayload = BuildSettingsChangedPayloadUnsafe();
+                statePayload = MapState(_latestState);
+            }
+            SendEvent("settingsChanged", settingsPayload);
+            SendEvent("stateChanged", statePayload);
+
+            var cleanupFailed = await Task.Run(() =>
+            {
+                var failed = false;
+                foreach (var id in plan.Removed)
+                {
+                    try { _credentialStore.DeletePassword(id); }
+                    catch (Exception) { failed = true; }
+                }
+                return failed;
+            }).ConfigureAwait(false);
+            SendOk(requestId, new { cleanupFailed });
+        }
+        finally { _mutationGate.Release(); }
+    }
+
+    private async Task HandleUpdateGlobalSettingsAsync(string? requestId, JsonElement? payloadElement)
+    {
+        await _mutationGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            if (!TryDeserializePayload(payloadElement, out UpdateGlobalSettingsPayload? payload) || payload is null)
+            {
+                SendError(requestId, AppStrings.BridgeInvalidGlobalSettings(CurrentLanguage));
+                return;
+            }
+
+            AppSettings next;
+            bool languageChanged;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                next = _settings.Clone();
+                next.Skin = payload.Skin ?? next.Skin;
+                next.TrayMenuSize = payload.TrayMenuSize ?? next.TrayMenuSize;
+                next.Language = payload.Language is not null ? AppLanguages.Normalize(payload.Language) : next.Language;
+                next.LaunchOnStartup = payload.LaunchOnStartup ?? next.LaunchOnStartup;
+                next.PollIntervalSeconds = payload.PollIntervalSeconds ?? next.PollIntervalSeconds;
+                next.SoundEnabled = payload.SoundEnabled ?? next.SoundEnabled;
+                next.SystemNotificationsEnabled = payload.SystemNotificationsEnabled ?? next.SystemNotificationsEnabled;
+
+                if (payload.SoundEnabled.HasValue || payload.SystemNotificationsEnabled.HasValue)
+                {
+                    next.RestoreSoundEnabled = null;
+                    next.RestoreSystemNotificationsEnabled = null;
+                }
+
+                languageChanged = !string.Equals(_settings.Language, next.Language, StringComparison.OrdinalIgnoreCase);
+            }
+
+            await CommitSettingsAsync(next, null, null).ConfigureAwait(false);
+
+            SettingsChangedPayloadDto settingsPayload;
+            AggregatedMailStateDto? statePayload = null;
+            GlobalSettingsDto globalDto;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                next.Normalize();
+                _settings = next;
+                _latestState = _coordinator.CurrentState;
+                settingsPayload = BuildSettingsChangedPayloadUnsafe();
+                globalDto = MapGlobalSettings(_settings);
+                if (languageChanged)
+                {
+                    statePayload = MapState(_latestState);
+                }
+            }
+
+            SendEvent("settingsChanged", settingsPayload);
+            if (statePayload is not null)
+            {
+                SendEvent("stateChanged", statePayload);
+            }
+
+            SendOk(requestId, new UpdateGlobalSettingsResultDto(globalDto));
+        }
+        finally
+        {
+            _mutationGate.Release();
+        }
+    }
+
+    private async Task HandleSetNotificationPauseAsync(string? requestId, JsonElement? payloadElement)
+    {
+        await _mutationGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            var language = CurrentLanguage;
+            if (!TryDeserializePayload(payloadElement, out SetNotificationPausePayload? payload) ||
+                payload is null ||
+                !payload.Preset.HasValue ||
+                !Enum.IsDefined(payload.Preset.Value))
+            {
+                SendError(requestId, AppStrings.BridgeInvalidPausePreset(language));
+                return;
+            }
+
+            var targetUntilUtc = NotificationPauseSchedule.CalculatePauseUntilUtc(
+                payload.Preset.Value,
+                _clock(),
+                _localTimeZone);
+
+            AppSettings next;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                next = _settings.Clone();
+                next.NotificationsPausedUntilUtc = targetUntilUtc;
+            }
+
+            await CommitSettingsAsync(next, null, null).ConfigureAwait(false);
+
+            SettingsChangedPayloadDto settingsPayload;
+            AggregatedMailStateDto statePayload;
+            GlobalSettingsDto globalDto;
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                var merged = _settings.Clone();
+                merged.NotificationsPausedUntilUtc = targetUntilUtc;
+                merged.Normalize();
+                _settings = merged;
+                _latestState = _coordinator.CurrentState;
+                settingsPayload = BuildSettingsChangedPayloadUnsafe();
+                statePayload = MapState(_latestState);
+                globalDto = MapGlobalSettings(_settings);
+            }
+
+            SendEvent("settingsChanged", settingsPayload);
+            SendEvent("stateChanged", statePayload);
+            SendOk(requestId, new UpdateGlobalSettingsResultDto(globalDto));
+        }
+        finally
+        {
+            _mutationGate.Release();
+        }
+    }
+
+    private async Task HandleCheckForUpdatesAsync(string? requestId)
+    {
+        string language;
+        long uiGen;
+        using var cts = new CancellationTokenSource();
+        CancellationTokenSource? previous;
+
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            language = _settings.Language;
+            uiGen = _uiGeneration;
+            previous = _updateCheckCts;
+            _updateCheckCts = cts;
+        }
+
+        TryCancelCts(previous);
+
+        try
+        {
+            var result = await _updateChecker
+                .CheckForUpdatesAsync(language, cts.Token)
+                .ConfigureAwait(false);
+
+            lock (_sync)
+            {
+                if (_disposed || _uiGeneration != uiGen)
+                {
+                    return;
+                }
+            }
+
+            SendOk(requestId, new UpdateCheckResultDto(
+                result.Status,
+                result.CurrentVersion,
+                result.LatestVersion,
+                result.ReleaseUrl,
+                result.PublishedAtUtc?.UtcDateTime.ToString("O"),
+                result.CheckedAtUtc.UtcDateTime.ToString("O"),
+                result.Message));
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled due to newer check, UI reload, or disposal.
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                if (ReferenceEquals(_updateCheckCts, cts))
+                {
+                    _updateCheckCts = null;
+                }
+            }
+        }
+    }
+
+    private void HandleOpenReleaseUrl(string? requestId, JsonElement? payloadElement)
+    {
+        var language = CurrentLanguage;
+        string? validationError = null;
+        if (!TryDeserializePayload(payloadElement, out OpenReleaseUrlPayload? payload) ||
+            payload is null ||
+            !TrustedReleaseUrlValidator.TryValidate(payload.Url, out var validatedUri, out validationError, language) ||
+            validatedUri is null)
+        {
+            SendError(requestId, validationError ?? AppStrings.UntrustedReleaseUrl(language));
             return;
         }
 
-        var next = _settings.Clone();
-        next.Skin = payload.Skin ?? next.Skin;
-        next.Language = payload.Language is not null ? AppLanguages.Normalize(payload.Language) : next.Language;
-        next.LaunchOnStartup = payload.LaunchOnStartup ?? next.LaunchOnStartup;
-        next.PollIntervalSeconds = payload.PollIntervalSeconds ?? next.PollIntervalSeconds;
-        next.SoundEnabled = payload.SoundEnabled ?? next.SoundEnabled;
-        next.SystemNotificationsEnabled = payload.SystemNotificationsEnabled ?? next.SystemNotificationsEnabled;
-
-        var languageChanged = !string.Equals(_settings.Language, next.Language, StringComparison.OrdinalIgnoreCase);
-
-        _onSettingsCommitted(next, null, null);
-        _settings = next;
-        _latestState = _coordinator.CurrentState;
-
-        SendSettingsChanged();
-        if (languageChanged)
+        if (!_webLauncher.TryOpen(validatedUri.AbsoluteUri, out var launchError))
         {
-            SendEvent("stateChanged", MapState(_latestState));
+            SendError(requestId, launchError ?? AppStrings.BridgeInternalError(language));
+            return;
         }
 
-        SendOk(requestId, new UpdateGlobalSettingsResultDto(MapGlobalSettings(_settings)));
+        SendOk(requestId);
     }
 
-    private bool CanReuseStoredPassword(bool isNew, MailboxConfig? existing, MailboxConfig candidate)
+    private async Task HandleSendTestNotificationAsync(string? requestId)
+    {
+        var language = CurrentLanguage;
+        if (_sendTestNotificationAsync is null)
+        {
+            SendError(requestId, AppStrings.TestNotificationUnavailable(language));
+            return;
+        }
+
+        var result = await _sendTestNotificationAsync(language).ConfigureAwait(false);
+        if (!result.Success)
+        {
+            SendError(requestId, result.ErrorMessage ?? AppStrings.TestNotificationUnavailable(language));
+            return;
+        }
+
+        SendOk(requestId, new TestNotificationResultDto(true, null));
+    }
+
+    private async Task CommitSettingsAsync(AppSettings next, string? mailboxId, string? password)
+    {
+        if (_onSettingsCommittedAsync is not null)
+        {
+            await _onSettingsCommittedAsync(next, mailboxId, password).ConfigureAwait(false);
+            return;
+        }
+
+        if (_dispatchToUi is not null)
+        {
+            var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _dispatchToUi(() =>
+            {
+                try
+                {
+                    _onSettingsCommitted(next, mailboxId, password);
+                    tcs.TrySetResult(null);
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            });
+            await tcs.Task.ConfigureAwait(false);
+            return;
+        }
+
+        _onSettingsCommitted(next, mailboxId, password);
+    }
+
+    private async Task<bool> CanReuseStoredPasswordAsync(bool isNew, MailboxConfig? existing, MailboxConfig candidate)
     {
         if (isNew || existing is null)
         {
@@ -643,7 +1424,29 @@ public sealed class WebViewBridge : IDisposable
             candidate.Username.Trim(),
             StringComparison.Ordinal);
 
-        return sameHost && sameUsername && _credentialStore.HasPassword(existing.Id);
+        if (!sameHost || !sameUsername)
+        {
+            return false;
+        }
+
+        var hasPassword = await Task.Run(() => _credentialStore.HasPassword(existing.Id)).ConfigureAwait(false);
+        lock (_sync)
+        {
+            _hasPasswordCache[existing.Id] = hasPassword;
+        }
+
+        return hasPassword;
+    }
+
+    private Dictionary<string, bool> ProbeStoredPasswordFlags(List<string> mailboxIds)
+    {
+        var result = new Dictionary<string, bool>(mailboxIds.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var id in mailboxIds)
+        {
+            result[id] = _credentialStore.HasPassword(id);
+        }
+
+        return result;
     }
 
     private static MailboxConfig BuildMailboxConfig(MailboxConfigInput input, string id)
@@ -669,26 +1472,24 @@ public sealed class WebViewBridge : IDisposable
         };
     }
 
-    private List<MailboxEntryDto> BuildMailboxEntries()
+    private List<MailboxEntryDto> BuildMailboxEntriesUnsafe()
     {
         return _settings.Mailboxes
-            .Select(m => new MailboxEntryDto(MapMailboxConfig(m), _credentialStore.HasPassword(m.Id)))
+            .Select(m => new MailboxEntryDto(
+                MapMailboxConfig(m),
+                _hasPasswordCache.TryGetValue(m.Id, out var hasPwd) && hasPwd))
             .ToList();
     }
 
-    private void SendSettingsChanged()
-    {
-        SendEvent(
-            "settingsChanged",
-            new SettingsChangedPayloadDto(
-                MapGlobalSettings(_settings),
-                BuildMailboxEntries(),
-                ProviderPresets.GetAll(_settings.Language).Select(MapPreset).ToList()));
-    }
+    private SettingsChangedPayloadDto BuildSettingsChangedPayloadUnsafe() =>
+        new(
+            MapGlobalSettings(_settings),
+            BuildMailboxEntriesUnsafe(),
+            ProviderPresets.GetAll(_settings.Language).Select(MapPreset).ToList());
 
     private void SendEvent(string type, object payload)
     {
-        if (_disposed)
+        if (IsDisposed)
         {
             return;
         }
@@ -699,7 +1500,7 @@ public sealed class WebViewBridge : IDisposable
 
     private void SendOk(string? requestId, object? data = null)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(requestId))
+        if (IsDisposed || string.IsNullOrWhiteSpace(requestId))
         {
             return;
         }
@@ -716,7 +1517,7 @@ public sealed class WebViewBridge : IDisposable
         IReadOnlyList<string>? errors = null,
         object? data = null)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(requestId))
+        if (IsDisposed || string.IsNullOrWhiteSpace(requestId))
         {
             return;
         }
@@ -752,13 +1553,19 @@ public sealed class WebViewBridge : IDisposable
         return trimmed.Length <= 40 ? trimmed : trimmed[..40];
     }
 
-    private static GlobalSettingsDto MapGlobalSettings(AppSettings settings) => new(
-        settings.Language,
-        settings.Skin,
-        settings.PollIntervalSeconds,
-        settings.SoundEnabled,
-        settings.SystemNotificationsEnabled,
-        settings.LaunchOnStartup);
+    private GlobalSettingsDto MapGlobalSettings(AppSettings settings)
+    {
+        var activePause = NotificationPauseSchedule.NormalizeActive(settings.NotificationsPausedUntilUtc, _clock());
+        return new GlobalSettingsDto(
+            settings.Language,
+            settings.Skin,
+            settings.TrayMenuSize,
+            settings.PollIntervalSeconds,
+            settings.SoundEnabled,
+            settings.SystemNotificationsEnabled,
+            settings.LaunchOnStartup,
+            activePause?.UtcDateTime.ToString("O"));
+    }
 
     private static ProviderPresetDto MapPreset(ProviderPreset preset) => new(
         preset.Id,
@@ -785,37 +1592,69 @@ public sealed class WebViewBridge : IDisposable
         config.UseIdle,
         config.Enabled);
 
-    private static AggregatedMailStateDto MapState(AggregatedMailState state) => new(
-        state.TotalUnread,
-        state.ErrorCount,
-        state.ActiveMailboxCount,
-        state.IsAnyChecking,
-        state.Mailboxes.Select(m => new MailboxSnapshotDto(
-            m.MailboxId,
-            m.DisplayName,
-            m.Username,
-            m.PresetId,
-            m.WebmailUrl,
-            m.Enabled,
-            m.NotificationsEnabled,
-            m.State,
-            m.UnreadCount,
-            m.LastCheckedUtc?.UtcDateTime.ToString("O"),
-            m.LastError,
-            m.UsingIdle,
-            m.HasError)).ToList());
+    private AggregatedMailStateDto MapState(AggregatedMailState state)
+    {
+        var activePause = NotificationPauseSchedule.NormalizeActive(state.NotificationsPausedUntilUtc, _clock());
+        return new AggregatedMailStateDto(
+            state.TotalUnread,
+            state.ErrorCount,
+            state.ActiveMailboxCount,
+            state.IsAnyChecking,
+            state.Mailboxes.Select(m => new MailboxSnapshotDto(
+                m.MailboxId,
+                m.DisplayName,
+                m.Username,
+                m.PresetId,
+                m.WebmailUrl,
+                m.Enabled,
+                m.NotificationsEnabled,
+                m.State,
+                m.UnreadCount,
+                m.LastCheckedUtc?.UtcDateTime.ToString("O"),
+                m.LastError,
+                m.UsingIdle,
+                m.HasError,
+                m.Events.Select(ev => new MailboxEventSnapshotDto(
+                    ev.Id,
+                    ev.TimestampUtc.UtcDateTime.ToString("O"),
+                    ev.Kind,
+                    ev.Reason,
+                    ev.Outcome)).ToList())).ToList(),
+            activePause?.UtcDateTime.ToString("O"));
+    }
 
     private void CancelActiveConnectionTest()
     {
-        var previous = _testConnectionCts;
-        if (previous is null)
+        CancellationTokenSource? previous;
+        lock (_sync)
+        {
+            previous = _testConnectionCts;
+        }
+
+        TryCancelCts(previous);
+    }
+
+    private void CancelActiveUpdateCheck()
+    {
+        CancellationTokenSource? previous;
+        lock (_sync)
+        {
+            previous = _updateCheckCts;
+        }
+
+        TryCancelCts(previous);
+    }
+
+    private static void TryCancelCts(CancellationTokenSource? cts)
+    {
+        if (cts is null)
         {
             return;
         }
 
         try
         {
-            previous.Cancel();
+            cts.Cancel();
         }
         catch (ObjectDisposedException)
         {
@@ -825,14 +1664,31 @@ public sealed class WebViewBridge : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        CancellationTokenSource? activeTest;
+        CancellationTokenSource? activeUpdateCheck;
+        lock (_sync)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _isUiReady = false;
+            _uiGeneration++;
+            activeTest = _testConnectionCts;
+            _testConnectionCts = null;
+            activeUpdateCheck = _updateCheckCts;
+            _updateCheckCts = null;
         }
 
-        _disposed = true;
-        CancelActiveConnectionTest();
-        _testConnectionCts = null;
+        TryCancelCts(activeTest);
+        TryCancelCts(activeUpdateCheck);
+
+        if (_ownsUpdateChecker && _updateChecker is IDisposable disposableChecker)
+        {
+            disposableChecker.Dispose();
+        }
     }
 
     private sealed class ClientEnvelope
@@ -883,8 +1739,19 @@ public sealed class WebViewBridge : IDisposable
         public string? MailboxId { get; set; }
     }
 
+    private sealed class OpenReleaseUrlPayload
+    {
+        public string? Url { get; set; }
+    }
+
+    private sealed class SetNotificationPausePayload
+    {
+        public NotificationPausePreset? Preset { get; set; }
+    }
+
     private sealed class UpdateGlobalSettingsPayload
     {
+        public string? TrayMenuSize { get; set; }
         public AppSkin? Skin { get; set; }
         public string? Language { get; set; }
         public int? PollIntervalSeconds { get; set; }
@@ -906,10 +1773,12 @@ public sealed class WebViewBridge : IDisposable
     private sealed record GlobalSettingsDto(
         string Language,
         AppSkin Skin,
+        string TrayMenuSize,
         int PollIntervalSeconds,
         bool SoundEnabled,
         bool SystemNotificationsEnabled,
-        bool LaunchOnStartup);
+        bool LaunchOnStartup,
+        string? NotificationsPausedUntilUtc);
 
     private sealed record ProviderPresetDto(
         string Id,
@@ -940,6 +1809,13 @@ public sealed class WebViewBridge : IDisposable
         MailboxConfigDto Config,
         bool HasStoredPassword);
 
+    private sealed record MailboxEventSnapshotDto(
+        long Id,
+        string TimestampUtc,
+        MailboxEventKind Kind,
+        string Reason,
+        string Outcome);
+
     private sealed record MailboxSnapshotDto(
         string MailboxId,
         string DisplayName,
@@ -953,14 +1829,16 @@ public sealed class WebViewBridge : IDisposable
         string? LastCheckedUtc,
         string? LastError,
         bool UsingIdle,
-        bool HasError);
+        bool HasError,
+        IReadOnlyList<MailboxEventSnapshotDto> RecentEvents);
 
     private sealed record AggregatedMailStateDto(
         int TotalUnread,
         int ErrorCount,
         int ActiveMailboxCount,
         bool IsAnyChecking,
-        IReadOnlyList<MailboxSnapshotDto> Mailboxes);
+        IReadOnlyList<MailboxSnapshotDto> Mailboxes,
+        string? NotificationsPausedUntilUtc);
 
     private sealed record PendingActionDto(string Type, string PresetId);
 
@@ -970,7 +1848,8 @@ public sealed class WebViewBridge : IDisposable
         IReadOnlyList<MailboxEntryDto> Mailboxes,
         AggregatedMailStateDto State,
         PendingActionDto? PendingAction,
-        WebViewHostCapabilities Host);
+        WebViewHostCapabilities Host,
+        string AppVersion);
 
     private sealed record SettingsChangedPayloadDto(
         GlobalSettingsDto Settings,
@@ -990,4 +1869,17 @@ public sealed class WebViewBridge : IDisposable
     private sealed record DeleteMailboxResultDto(string DeletedId);
 
     private sealed record UpdateGlobalSettingsResultDto(GlobalSettingsDto Settings);
+
+    private sealed record UpdateCheckResultDto(
+        UpdateCheckStatus Status,
+        string CurrentVersion,
+        string? LatestVersion,
+        string? ReleaseUrl,
+        string? PublishedAtUtc,
+        string CheckedAtUtc,
+        string Message);
+
+    private sealed record TestNotificationResultDto(
+        bool Success,
+        string? ErrorMessage);
 }

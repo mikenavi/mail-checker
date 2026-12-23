@@ -44,7 +44,7 @@ Options:
 
 Examples:
   ./scripts/linux-package.sh
-  ./scripts/linux-package.sh --output-dir publish/linux-release --source-date-epoch "$(git log -1 --format=%ct v1.2.0)"
+  ./scripts/linux-package.sh --output-dir publish/linux-release --source-date-epoch "$(git log -1 --format=%ct v1.3.0)"
   ./scripts/linux-package.sh --binary publish/linux-standalone/mailchecker --output-dir publish/linux-release
 EOF
 }
@@ -584,7 +584,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-XDG_DATA="${XDG_DATA_HOME:-${HOME}/.local/share}"
+if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
+    XDG_DATA="${XDG_DATA_HOME}"
+else
+    XDG_DATA="${HOME}/.local/share"
+fi
 APP_INSTALL_DIR="${XDG_DATA}/mailchecker/app"
 USER_BIN_DIR="${HOME}/.local/bin"
 APPLICATIONS_DIR="${XDG_DATA}/applications"
@@ -658,6 +662,15 @@ if [[ ! -f "${SOURCE_BIN}" ]]; then
     exit 1
 fi
 chmod 0755 "${SOURCE_BIN}" 2>/dev/null || true
+
+RESOLVED_SCRIPT_DIR="$(cd -- "${SCRIPT_DIR}" && pwd -P)"
+if [[ -d "${APP_INSTALL_DIR}" ]]; then
+    RESOLVED_INSTALL_DIR="$(cd -- "${APP_INSTALL_DIR}" && pwd -P)"
+    if [[ "${RESOLVED_SCRIPT_DIR}" == "${RESOLVED_INSTALL_DIR}" || "${RESOLVED_SCRIPT_DIR}" == "${RESOLVED_INSTALL_DIR}/"* ]]; then
+        echo "Error: extract the portable archive to a separate directory before running ./install-user.sh (source is inside ${APP_INSTALL_DIR})." >&2
+        exit 1
+    fi
+fi
 
 stop_running_instance "${SOURCE_BIN}"
 

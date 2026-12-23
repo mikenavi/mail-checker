@@ -151,14 +151,44 @@ public sealed class WindowsWebLauncher : IWebLauncher
 /// </summary>
 public sealed class WindowsSoundNotifier : ISoundNotifier
 {
+    private int _customPlaybackInFlight;
+
     public void PlayNewMailSound(string? customSoundPath = null)
     {
         try
         {
             if (!string.IsNullOrWhiteSpace(customSoundPath) && File.Exists(customSoundPath))
             {
-                using var player = new SoundPlayer(customSoundPath);
-                player.Play();
+                if (Interlocked.CompareExchange(ref _customPlaybackInFlight, 1, 0) != 0)
+                {
+                    return;
+                }
+
+                var path = customSoundPath;
+                _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        using var player = new SoundPlayer(path);
+                        player.Load();
+                        player.PlaySync();
+                    }
+                    catch
+                    {
+                        try
+                        {
+                            SystemSounds.Asterisk.Play();
+                        }
+                        catch
+                        {
+                            // Ошибка аудиоподсистемы не должна прерывать уведомления.
+                        }
+                    }
+                    finally
+                    {
+                        Volatile.Write(ref _customPlaybackInFlight, 0);
+                    }
+                });
                 return;
             }
 

@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using MailChecker.Core.Localization;
 
 namespace MailChecker.Core.Models;
@@ -32,11 +33,50 @@ public sealed class AppSettings
 
     public bool SystemNotificationsEnabled { get; set; } = true;
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RestoreSoundEnabled { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? RestoreSystemNotificationsEnabled { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? NotificationsPausedUntilUtc { get; set; }
+
     public bool LaunchOnStartup { get; set; }
 
     public string? CustomSoundPath { get; set; }
 
     public List<MailboxConfig> Mailboxes { get; set; } = new();
+
+    /// <summary>
+    /// Toggles global tray notifications off/on while preserving the user's individual
+    /// Sound and System Notifications channel selections across the mute/unmute cycle.
+    /// </summary>
+    public void ToggleGlobalNotificationsFromTray()
+    {
+        if (SoundEnabled || SystemNotificationsEnabled)
+        {
+            RestoreSoundEnabled = SoundEnabled;
+            RestoreSystemNotificationsEnabled = SystemNotificationsEnabled;
+            SoundEnabled = false;
+            SystemNotificationsEnabled = false;
+            return;
+        }
+
+        if ((RestoreSoundEnabled ?? false) || (RestoreSystemNotificationsEnabled ?? false))
+        {
+            SoundEnabled = RestoreSoundEnabled ?? false;
+            SystemNotificationsEnabled = RestoreSystemNotificationsEnabled ?? false;
+        }
+        else
+        {
+            SoundEnabled = true;
+            SystemNotificationsEnabled = true;
+        }
+
+        RestoreSoundEnabled = null;
+        RestoreSystemNotificationsEnabled = null;
+    }
 
     public void Normalize()
     {
@@ -49,7 +89,20 @@ public sealed class AppSettings
             MinPollIntervalSeconds,
             MaxPollIntervalSeconds);
 
+        if (SoundEnabled || SystemNotificationsEnabled ||
+            !((RestoreSoundEnabled ?? false) || (RestoreSystemNotificationsEnabled ?? false)))
+        {
+            RestoreSoundEnabled = null;
+            RestoreSystemNotificationsEnabled = null;
+        }
+
+        if (NotificationsPausedUntilUtc.HasValue)
+        {
+            NotificationsPausedUntilUtc = NotificationsPausedUntilUtc.Value.ToUniversalTime();
+        }
+
         Mailboxes ??= new List<MailboxConfig>();
+        Mailboxes.RemoveAll(m => m is null);
 
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var mailbox in Mailboxes)
@@ -66,6 +119,10 @@ public sealed class AppSettings
             mailbox.FolderName = string.IsNullOrWhiteSpace(mailbox.FolderName) ? "INBOX" : mailbox.FolderName.Trim();
             mailbox.WebmailUrl = (mailbox.WebmailUrl ?? string.Empty).Trim();
             mailbox.ImapPort = mailbox.ImapPort is >= 1 and <= 65535 ? mailbox.ImapPort : 993;
+            if (!Enum.IsDefined(mailbox.SecurityMode))
+            {
+                mailbox.SecurityMode = ImapSecurityMode.SslOnConnect;
+            }
         }
     }
 
@@ -80,6 +137,9 @@ public sealed class AppSettings
             PollIntervalSeconds = PollIntervalSeconds,
             SoundEnabled = SoundEnabled,
             SystemNotificationsEnabled = SystemNotificationsEnabled,
+            RestoreSoundEnabled = RestoreSoundEnabled,
+            RestoreSystemNotificationsEnabled = RestoreSystemNotificationsEnabled,
+            NotificationsPausedUntilUtc = NotificationsPausedUntilUtc,
             LaunchOnStartup = LaunchOnStartup,
             CustomSoundPath = CustomSoundPath,
             Mailboxes = Mailboxes.Select(m => m.Clone()).ToList()

@@ -19,6 +19,7 @@ internal sealed class LinuxApplicationController : IDisposable
 {
     private const uint TrayDetectionGraceMs = 1500;
 
+    private readonly ISettingsStore _settingsStore;
     private readonly SettingsWriter _writer;
     private readonly ICredentialStore _credentialStore;
     private readonly IAutoStartService _autoStartService;
@@ -27,6 +28,8 @@ internal sealed class LinuxApplicationController : IDisposable
     private readonly MailMonitorCoordinator _coordinator;
     private readonly IAppLogger _logger;
     private readonly bool _startMinimized;
+    private readonly GitHubReleaseUpdateChecker _updateChecker = new();
+    private readonly NotificationPauseExpiryScheduler _pauseExpiryScheduler = new();
 
     private IntPtr _sessionBus;
     private StatusNotifierTrayHost? _sniTray;
@@ -55,6 +58,7 @@ internal sealed class LinuxApplicationController : IDisposable
         IAppLogger logger,
         bool startMinimized)
     {
+        _settingsStore = settingsStore;
         _writer = new SettingsWriter(settingsStore, credentialStore, autoStartService);
         _credentialStore = credentialStore;
         _autoStartService = autoStartService;
@@ -65,6 +69,11 @@ internal sealed class LinuxApplicationController : IDisposable
         _startMinimized = startMinimized;
 
         _settings = settingsStore.Load();
+        if (_settings.NotificationsPausedUntilUtc.HasValue &&
+            !NotificationPauseSchedule.IsActive(_settings.NotificationsPausedUntilUtc, DateTimeOffset.UtcNow))
+        {
+            _settings.NotificationsPausedUntilUtc = null;
+        }
         AppStrings.CurrentLanguage = _settings.Language;
         TrySyncAutoStartOnStartup();
 
@@ -125,6 +134,7 @@ internal sealed class LinuxApplicationController : IDisposable
         _coordinator.ApplySettings(_settings);
         _currentState = _coordinator.CurrentState;
         UpdateTrayVisuals(_currentState);
+        SchedulePauseExpiryIfNeeded();
 
         // Open settings on first run (0 mailboxes) unless launched with --minimized.
         if (!_startMinimized && _settings.Mailboxes.Count == 0)
@@ -287,6 +297,12 @@ internal sealed class LinuxApplicationController : IDisposable
             return;
         }
 
+        if (_settings.NotificationsPausedUntilUtc.HasValue &&
+            !NotificationPauseSchedule.IsActive(_settings.NotificationsPausedUntilUtc, DateTimeOffset.UtcNow))
+        {
+            HandlePauseExpiredOnMainLoop();
+        }
+
         _gtkTray?.ShowServiceMenu(_settings, _coordinator.CurrentState, x, y);
     }
 
@@ -328,15 +344,20 @@ internal sealed class LinuxApplicationController : IDisposable
                 ToggleGlobalNotificationsFromTray();
                 break;
 
-            case TrayMenuActionKind.ToggleAutoStart:
-                ToggleAutoStartFromTray();
+            case TrayMenuActionKind.PauseNotificationsOneHour:
+                SetNotificationPauseFromTray(NotificationPausePreset.OneHour);
                 break;
 
-            case TrayMenuActionKind.SetMenuSize:
-                if (!string.IsNullOrWhiteSpace(node.ActionArg))
-                {
-                    SwitchMenuSizeFromTray(node.ActionArg);
-                }
+            case TrayMenuActionKind.PauseNotificationsUntilMorning:
+                SetNotificationPauseFromTray(NotificationPausePreset.UntilMorning);
+                break;
+
+            case TrayMenuActionKind.ResumeNotifications:
+                SetNotificationPauseFromTray(NotificationPausePreset.Resume);
+                break;
+
+            case TrayMenuActionKind.ToggleAutoStart:
+                ToggleAutoStartFromTray();
                 break;
 
             case TrayMenuActionKind.SetLanguage:
@@ -448,14 +469,83 @@ internal sealed class LinuxApplicationController : IDisposable
 
     private void ToggleGlobalNotificationsFromTray()
     {
-        var currentlyOn = _settings.SoundEnabled || _settings.SystemNotificationsEnabled;
-        var nextState = !currentlyOn;
         var next = _settings.Clone();
-        next.SoundEnabled = next.SystemNotificationsEnabled = nextState;
+        next.ToggleGlobalNotificationsFromTray();
         if (TryCommitFromTray(next))
         {
-            _mainWindow?.SyncGlobalNotificationToggles(nextState, nextState);
+            _mainWindow?.SyncGlobalNotificationToggles(
+                next.SoundEnabled,
+                next.SystemNotificationsEnabled,
+                next.RestoreSoundEnabled,
+                next.RestoreSystemNotificationsEnabled);
         }
+    }
+
+    private void SetNotificationPauseFromTray(NotificationPausePreset preset)
+    {
+        var next = _settings.Clone();
+        next.NotificationsPausedUntilUtc = NotificationPauseSchedule.CalculatePauseUntilUtc(preset, DateTimeOffset.UtcNow);
+        if (TryCommitFromTray(next))
+        {
+            _mainWindow?.SyncNotificationsPausedUntil(next.NotificationsPausedUntilUtc);
+        }
+    }
+
+    private void SchedulePauseExpiryIfNeeded()
+    {
+        var activeUntil = NotificationPauseSchedule.NormalizeActive(_settings.NotificationsPausedUntilUtc, DateTimeOffset.UtcNow);
+        _pauseExpiryScheduler.Schedule(activeUntil, () => GLibNative.PostToMainLoop(HandlePauseExpiredOnMainLoop));
+    }
+
+    private void HandlePauseExpiredOnMainLoop()
+    {
+        if (_exiting || _disposed || !_settings.NotificationsPausedUntilUtc.HasValue)
+        {
+            return;
+        }
+
+        if (NotificationPauseSchedule.IsActive(_settings.NotificationsPausedUntilUtc, DateTimeOffset.UtcNow))
+        {
+            SchedulePauseExpiryIfNeeded();
+            return;
+        }
+
+        _settings.NotificationsPausedUntilUtc = null;
+        _coordinator.ApplySettings(_settings);
+        _currentState = _coordinator.CurrentState;
+        UpdateTrayVisuals(_currentState);
+        _mainWindow?.SyncNotificationsPausedUntil(null);
+    }
+
+    private async Task<TestNotificationResult> SendTestNotificationAsync(string language)
+    {
+        TestNotificationResult result = new(false, AppStrings.TestNotificationUnavailable(language));
+        await GLibNative.RunOnMainLoopAsync(() =>
+        {
+            if (_exiting || _disposed)
+            {
+                result = new TestNotificationResult(false, AppStrings.TestNotificationUnavailable(language));
+                return;
+            }
+
+            _soundNotifier.PlayNewMailSound(_settings.CustomSoundPath);
+            if (_notifier is null)
+            {
+                result = new TestNotificationResult(false, AppStrings.TestNotificationDbusUnavailable(language));
+                return;
+            }
+
+            _notifier.Show(
+                AppStrings.TestNotificationTitle(language),
+                AppStrings.TestNotificationBody(language),
+                clickWebmailUrl: null,
+                language: language,
+                isWarning: false,
+                timeoutMs: 5000);
+            result = new TestNotificationResult(true);
+        }).ConfigureAwait(false);
+
+        return result;
     }
 
     private void ToggleAutoStartFromTray()
@@ -465,22 +555,6 @@ internal sealed class LinuxApplicationController : IDisposable
         if (TryCommitFromTray(next))
         {
             _mainWindow?.SyncAutoStartToggle(next.LaunchOnStartup);
-        }
-    }
-
-    private void SwitchMenuSizeFromTray(string menuSize)
-    {
-        var normalized = TrayMenuSizes.Normalize(menuSize);
-        if (string.Equals(_settings.TrayMenuSize, normalized, StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        var next = _settings.Clone();
-        next.TrayMenuSize = normalized;
-        if (TryCommitFromTray(next))
-        {
-            _mainWindow?.SyncTrayMenuSize(normalized);
         }
     }
 
@@ -521,14 +595,78 @@ internal sealed class LinuxApplicationController : IDisposable
         }
     }
 
+    private async Task CommitSettingsFromWebViewAsync(AppSettings next, string? mailboxId, string? password)
+    {
+        if (mailboxId is null || string.IsNullOrEmpty(password))
+        {
+            await GLibNative.RunOnMainLoopAsync(() =>
+            {
+                if (_exiting || _disposed)
+                {
+                    return;
+                }
+
+                CommitSettings(next, null, null);
+            }).ConfigureAwait(false);
+            return;
+        }
+
+        AppSettings? currentSnapshot = null;
+        var nextCopy = next.Clone();
+        nextCopy.Normalize();
+
+        await GLibNative.RunOnMainLoopAsync(() =>
+        {
+            if (_exiting || _disposed)
+            {
+                return;
+            }
+
+            currentSnapshot = _settings.Clone();
+        }).ConfigureAwait(false);
+
+        if (currentSnapshot is null)
+        {
+            return;
+        }
+
+        // Persist password via libsecret and settings.json off the GTK main thread so
+        // keyring unlock prompts or slow D-Bus replies never freeze the tray/UI loop.
+        await Task.Run(() => _writer.Save(currentSnapshot, nextCopy, mailboxId, password)).ConfigureAwait(false);
+
+        await GLibNative.RunOnMainLoopAsync(() =>
+        {
+            if (_exiting || _disposed)
+            {
+                return;
+            }
+
+            var effectiveNext = nextCopy;
+            if (!HasSameGlobalSettings(_settings, currentSnapshot))
+            {
+                effectiveNext = _settings.Clone();
+                effectiveNext.Mailboxes = nextCopy.Mailboxes.Select(m => m.Clone()).ToList();
+                effectiveNext.Normalize();
+                _settingsStore.Save(effectiveNext);
+            }
+
+            ApplyCommittedSettingsOnMainLoop(effectiveNext, mailboxId, password);
+        }).ConfigureAwait(false);
+    }
+
     private void CommitSettings(AppSettings next, string? mailboxId, string? password)
     {
         next.Normalize();
+        _writer.Save(_settings, next, mailboxId, password);
+        ApplyCommittedSettingsOnMainLoop(next, mailboxId, password);
+    }
+
+    private void ApplyCommittedSettingsOnMainLoop(AppSettings next, string? mailboxId, string? password)
+    {
         var previousLanguage = _settings.Language;
         var previousMenuSize = _settings.TrayMenuSize;
         var themeChanged = next.Skin != _settings.Skin;
 
-        _writer.Save(_settings, next, mailboxId, password);
         _settings = next.Clone();
         AppStrings.CurrentLanguage = _settings.Language;
 
@@ -549,6 +687,7 @@ internal sealed class LinuxApplicationController : IDisposable
 
         _coordinator.ApplySettings(_settings, restart);
         _currentState = _coordinator.CurrentState;
+        SchedulePauseExpiryIfNeeded();
 
         if (!string.Equals(previousLanguage, _settings.Language, StringComparison.OrdinalIgnoreCase))
         {
@@ -557,6 +696,19 @@ internal sealed class LinuxApplicationController : IDisposable
 
         UpdateTrayVisuals(_currentState);
     }
+
+    private static bool HasSameGlobalSettings(AppSettings a, AppSettings b) =>
+        a.Skin == b.Skin &&
+        string.Equals(a.Language, b.Language, StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(a.TrayMenuSize, b.TrayMenuSize, StringComparison.OrdinalIgnoreCase) &&
+        a.PollIntervalSeconds == b.PollIntervalSeconds &&
+        a.SoundEnabled == b.SoundEnabled &&
+        a.SystemNotificationsEnabled == b.SystemNotificationsEnabled &&
+        a.RestoreSoundEnabled == b.RestoreSoundEnabled &&
+        a.RestoreSystemNotificationsEnabled == b.RestoreSystemNotificationsEnabled &&
+        a.NotificationsPausedUntilUtc == b.NotificationsPausedUntilUtc &&
+        a.LaunchOnStartup == b.LaunchOnStartup &&
+        string.Equals(a.CustomSoundPath, b.CustomSoundPath, StringComparison.Ordinal);
 
     private void ShowMainWindow()
     {
@@ -579,7 +731,10 @@ internal sealed class LinuxApplicationController : IDisposable
                 logger: _logger,
                 onSettingsCommitted: CommitSettings,
                 onQuitApplication: ExitApplication,
-                trayAvailable: effectiveTrayAvailable);
+                trayAvailable: effectiveTrayAvailable,
+                onSettingsCommittedAsync: CommitSettingsFromWebViewAsync,
+                updateChecker: _updateChecker,
+                sendTestNotificationAsync: SendTestNotificationAsync);
         }
 
         _mainWindow.ShowAndFocus();
@@ -594,6 +749,7 @@ internal sealed class LinuxApplicationController : IDisposable
 
         _exiting = true;
         _logger.Info("Shutting down MailChecker (Linux).");
+        _pauseExpiryScheduler.Cancel();
 
         _coordinator.StateChanged -= OnCoordinatorStateChanged;
         _coordinator.MailIncreased -= OnCoordinatorMailIncreased;
@@ -635,6 +791,8 @@ internal sealed class LinuxApplicationController : IDisposable
         }
 
         _disposed = true;
+        _pauseExpiryScheduler.Dispose();
+        _updateChecker.Dispose();
         _sniTray?.Dispose();
         _gtkTray?.Dispose();
         _notifier?.Dispose();

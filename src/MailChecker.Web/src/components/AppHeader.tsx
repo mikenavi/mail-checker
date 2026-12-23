@@ -2,9 +2,11 @@ import appIcon from "@/MailChecker.svg";
 import {
   AlertTriangle,
   ArrowLeft,
+  BellOff,
   Check,
   Loader2,
   LogOut,
+  Settings,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,16 +21,26 @@ interface AppHeaderProps {
   state: AggregatedMailStateDto;
   showBackToOverview?: boolean;
   onBackToOverview?: () => void;
+  settingsOpen: boolean;
+  onToggleSettings?: () => void;
   showQuitButton?: boolean;
   onQuit?: () => void;
+  pausedUntilText?: string | null;
+  pauseBusy?: boolean;
+  onResumeAlerts?: () => void;
 }
 
 export function AppHeader({
   state,
   showBackToOverview = false,
   onBackToOverview,
+  settingsOpen,
+  onToggleSettings,
   showQuitButton = false,
   onQuit,
+  pausedUntilText = null,
+  pauseBusy = false,
+  onResumeAlerts,
 }: AppHeaderProps) {
   const { t } = useI18n();
 
@@ -88,6 +100,27 @@ export function AppHeader({
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
+        {pausedUntilText && onResumeAlerts && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={pauseBusy}
+                className="h-7 gap-1.5 px-2 text-xs text-amber-300 hover:bg-accent hover:text-amber-300 tabular-nums"
+                onClick={onResumeAlerts}
+              >
+                <BellOff className="size-3.5 shrink-0" />
+                <span>{t.header.pausedUntil(pausedUntilText)}</span>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom" align="end" sideOffset={6}>
+              {t.header.resumeAlertsTooltip}
+            </TooltipContent>
+          </Tooltip>
+        )}
+
         {showBackToOverview && onBackToOverview && (
           <Tooltip>
             <TooltipTrigger asChild>
@@ -126,6 +159,22 @@ export function AppHeader({
               {t.header.quitAppTooltip}
             </TooltipContent>
           </Tooltip>
+        )}
+        {onToggleSettings && (
+          <Button
+            type="button"
+            variant="ghost"
+            className={settingsOpen ? "h-8 gap-1.5 px-2.5 text-xs transition-none" : "size-8 p-0 transition-none"}
+            aria-label={settingsOpen ? t.globalSettings.back : t.globalSettings.title}
+            title={settingsOpen ? undefined : t.globalSettings.title}
+            onClick={onToggleSettings}
+          >
+            {settingsOpen ? (
+              <><ArrowLeft className="size-4" />{t.globalSettings.back}</>
+            ) : (
+              <Settings className="size-4" />
+            )}
+          </Button>
         )}
       </div>
     </header>

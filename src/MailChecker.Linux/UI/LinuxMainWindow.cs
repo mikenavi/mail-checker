@@ -29,19 +29,27 @@ internal sealed class LinuxMainWindow : IDisposable
         ProcessExited = 4
     }
 
+    private sealed class WebViewSession
+    {
+        public volatile bool Detached;
+    }
+
     private readonly IAppLogger _logger;
     private readonly EmbeddedWebAssets _assets;
     private readonly WebViewBridge _bridge;
     private readonly Action _onQuitApplication;
-    private readonly List<Delegate> _windowDelegates = new();
-    private readonly List<Delegate> _webViewDelegates = new();
-    private readonly List<Delegate> _fallbackDelegates = new();
+    private readonly List<(IntPtr Instance, nuint HandlerId)> _webViewSignals = new();
+    private readonly List<(IntPtr Instance, nuint HandlerId)> _fallbackSignals = new();
 
     private IntPtr _window;
+    private nuint _windowDeleteSignalId;
     private IntPtr _rootContainer;
     private IntPtr _webContext;
+    private IntPtr _userContentManager;
     private IntPtr _webView;
+    private WebViewSession? _activeSession;
     private IntPtr _fallbackBox;
+    private static uint _assetsErrorQuark;
     private string _language;
     private AppSkin _skin;
     private bool _trayAvailable;
@@ -61,7 +69,10 @@ internal sealed class LinuxMainWindow : IDisposable
         IAppLogger logger,
         Action<AppSettings, string?, string?> onSettingsCommitted,
         Action onQuitApplication,
-        bool trayAvailable)
+        bool trayAvailable,
+        Func<AppSettings, string?, string?, Task>? onSettingsCommittedAsync = null,
+        IUpdateChecker? updateChecker = null,
+        Func<string, Task<TestNotificationResult>>? sendTestNotificationAsync = null)
     {
         _logger = logger;
         _onQuitApplication = onQuitApplication;
@@ -85,7 +96,12 @@ internal sealed class LinuxMainWindow : IDisposable
             onHideWindow: HideToTrayIfPossible,
             postJsonToUi: PostJsonToWebView,
             hostCapabilities: new WebViewHostCapabilities("linux", _trayAvailable, CanExitFromWindow: true),
-            onQuitApplication: _onQuitApplication);
+            onQuitApplication: _onQuitApplication,
+            onSettingsCommittedAsync: onSettingsCommittedAsync,
+            dispatchToUi: GLibNative.PostToMainLoop,
+            chooseBackupFile: export => Task.FromResult(ChooseBackupFile(export)),
+            updateChecker: updateChecker,
+            sendTestNotificationAsync: sendTestNotificationAsync);
 
         BuildGtkWindow();
         InitializeContent();
@@ -154,11 +170,27 @@ internal sealed class LinuxMainWindow : IDisposable
         }
     }
 
-    public void SyncGlobalNotificationToggles(bool soundEnabled, bool systemNotificationsEnabled)
+    public void SyncGlobalNotificationToggles(
+        bool soundEnabled,
+        bool systemNotificationsEnabled,
+        bool? restoreSoundEnabled = null,
+        bool? restoreSystemNotificationsEnabled = null)
     {
         if (!_disposed)
         {
-            _bridge.SyncGlobalNotificationToggles(soundEnabled, systemNotificationsEnabled);
+            _bridge.SyncGlobalNotificationToggles(
+                soundEnabled,
+                systemNotificationsEnabled,
+                restoreSoundEnabled,
+                restoreSystemNotificationsEnabled);
+        }
+    }
+
+    public void SyncNotificationsPausedUntil(DateTimeOffset? pausedUntilUtc)
+    {
+        if (!_disposed)
+        {
+            _bridge.SyncNotificationsPausedUntil(pausedUntilUtc);
         }
     }
 
@@ -214,14 +246,6 @@ internal sealed class LinuxMainWindow : IDisposable
         }
     }
 
-    public void SyncTrayMenuSize(string menuSize)
-    {
-        if (!_disposed)
-        {
-            _bridge.SyncTrayMenuSize(menuSize);
-        }
-    }
-
     public void OpenAddMailboxFlow(string presetId = ProviderPresets.GmailId)
     {
         if (!_disposed)
@@ -252,14 +276,7 @@ internal sealed class LinuxMainWindow : IDisposable
         ApplyNativeGtkTheme(_skin == AppSkin.White);
 
         GtkEventCallback onDeleteEvent = OnWindowDeleteEvent;
-        _windowDelegates.Add(onDeleteEvent);
-        GLibNative.g_signal_connect_data(
-            _window,
-            "delete-event",
-            Marshal.GetFunctionPointerForDelegate(onDeleteEvent),
-            IntPtr.Zero,
-            IntPtr.Zero,
-            0);
+        _windowDeleteSignalId = GLibNative.ConnectSignal(_window, "delete-event", onDeleteEvent);
     }
 
     private void InitializeContent()
@@ -289,6 +306,9 @@ internal sealed class LinuxMainWindow : IDisposable
                 throw new InvalidOperationException("webkit_web_context_new_ephemeral returned NULL.");
             }
 
+            var session = new WebViewSession();
+            _activeSession = session;
+
             var secMgr = WebKitNative.webkit_web_context_get_security_manager(_webContext);
             if (secMgr != IntPtr.Zero)
             {
@@ -296,25 +316,16 @@ internal sealed class LinuxMainWindow : IDisposable
                 WebKitNative.webkit_security_manager_register_uri_scheme_as_cors_enabled(secMgr, EmbeddedWebAssets.LinuxScheme);
             }
 
-            WebKitUriSchemeRequestCallback schemeHandler = OnUriSchemeRequest;
-            WebKitDownloadStartedCallback downloadHandler = OnDownloadStarted;
-            _webViewDelegates.Add(schemeHandler);
-            _webViewDelegates.Add(downloadHandler);
-
+            WebKitUriSchemeRequestCallback schemeHandler = (request, _) => OnUriSchemeRequest(request, session);
+            var schemeHandle = GCHandle.Alloc(schemeHandler);
             WebKitNative.webkit_web_context_register_uri_scheme(
                 _webContext,
                 EmbeddedWebAssets.LinuxScheme,
                 Marshal.GetFunctionPointerForDelegate(schemeHandler),
-                IntPtr.Zero,
-                IntPtr.Zero);
+                GCHandle.ToIntPtr(schemeHandle),
+                GLibNative.DestroyNotifyFreeHandlePtr);
 
-            GLibNative.g_signal_connect_data(
-                _webContext,
-                "download-started",
-                Marshal.GetFunctionPointerForDelegate(downloadHandler),
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0);
+            ConnectWebViewSignal(_webContext, "download-started", new WebKitDownloadStartedCallback(OnDownloadStarted));
 
             _webView = WebKitNative.webkit_web_view_new_with_context(_webContext);
             if (_webView == IntPtr.Zero)
@@ -330,69 +341,18 @@ internal sealed class LinuxMainWindow : IDisposable
                 throw new InvalidOperationException("webkit_web_view_get_user_content_manager returned NULL.");
             }
 
+            _userContentManager = ucm;
             WebKitNative.webkit_user_content_manager_register_script_message_handler(ucm, ScriptMessageHandlerName);
 
-            WebKitScriptMessageCallback scriptMsgHandler = OnScriptMessageReceived;
-            WebKitDecidePolicyCallback policyHandler = OnDecidePolicy;
-            WebKitPermissionRequestCallback permissionHandler = OnPermissionRequest;
-            WebKitContextMenuCallback contextMenuHandler = OnContextMenu;
-            WebKitCreateCallback createHandler = OnCreateNewWindow;
-            WebKitWebProcessTerminatedCallback processTerminatedHandler = OnWebProcessTerminated;
-
-            _webViewDelegates.Add(scriptMsgHandler);
-            _webViewDelegates.Add(policyHandler);
-            _webViewDelegates.Add(permissionHandler);
-            _webViewDelegates.Add(contextMenuHandler);
-            _webViewDelegates.Add(createHandler);
-            _webViewDelegates.Add(processTerminatedHandler);
-
-            GLibNative.g_signal_connect_data(
+            ConnectWebViewSignal(
                 ucm,
                 $"script-message-received::{ScriptMessageHandlerName}",
-                Marshal.GetFunctionPointerForDelegate(scriptMsgHandler),
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0);
-
-            GLibNative.g_signal_connect_data(
-                _webView,
-                "decide-policy",
-                Marshal.GetFunctionPointerForDelegate(policyHandler),
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0);
-
-            GLibNative.g_signal_connect_data(
-                _webView,
-                "permission-request",
-                Marshal.GetFunctionPointerForDelegate(permissionHandler),
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0);
-
-            GLibNative.g_signal_connect_data(
-                _webView,
-                "context-menu",
-                Marshal.GetFunctionPointerForDelegate(contextMenuHandler),
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0);
-
-            GLibNative.g_signal_connect_data(
-                _webView,
-                "create",
-                Marshal.GetFunctionPointerForDelegate(createHandler),
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0);
-
-            GLibNative.g_signal_connect_data(
-                _webView,
-                "web-process-terminated",
-                Marshal.GetFunctionPointerForDelegate(processTerminatedHandler),
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0);
+                new WebKitScriptMessageCallback(OnScriptMessageReceived));
+            ConnectWebViewSignal(_webView, "decide-policy", new WebKitDecidePolicyCallback(OnDecidePolicy));
+            ConnectWebViewSignal(_webView, "permission-request", new WebKitPermissionRequestCallback(OnPermissionRequest));
+            ConnectWebViewSignal(_webView, "context-menu", new WebKitContextMenuCallback(OnContextMenu));
+            ConnectWebViewSignal(_webView, "create", new WebKitCreateCallback(OnCreateNewWindow));
+            ConnectWebViewSignal(_webView, "web-process-terminated", new WebKitWebProcessTerminatedCallback(OnWebProcessTerminated));
 
             var bg = GetCanvasRgba();
             WebKitNative.webkit_web_view_set_background_color(_webView, ref bg);
@@ -409,6 +369,15 @@ internal sealed class LinuxMainWindow : IDisposable
             _logger.Error("Failed to initialize WebKitGTK window.", ex);
             DetachWebView();
             ShowFallbackPanel(FallbackKind.InitFailed);
+        }
+    }
+
+    private void ConnectWebViewSignal(IntPtr instance, string signal, Delegate handler)
+    {
+        var id = GLibNative.ConnectSignal(instance, signal, handler);
+        if (id != 0)
+        {
+            _webViewSignals.Add((instance, id));
         }
     }
 
@@ -430,8 +399,14 @@ internal sealed class LinuxMainWindow : IDisposable
         WebKitNative.webkit_settings_set_enable_back_forward_navigation_gestures(settings, 0);
     }
 
-    private void OnUriSchemeRequest(IntPtr request, IntPtr userData)
+    private void OnUriSchemeRequest(IntPtr request, WebViewSession session)
     {
+        if (_disposed || session.Detached)
+        {
+            FailSchemeRequest(request, 499, "Request cancelled");
+            return;
+        }
+
         var uriPtr = WebKitNative.webkit_uri_scheme_request_get_uri(request);
         var rawUri = uriPtr != IntPtr.Zero ? Marshal.PtrToStringUTF8(uriPtr) : null;
 
@@ -462,7 +437,13 @@ internal sealed class LinuxMainWindow : IDisposable
 
     private static void FailSchemeRequest(IntPtr request, int code, string message)
     {
-        var domain = GLibNative.g_quark_from_static_string("mailchecker-assets-error");
+        var domain = _assetsErrorQuark;
+        if (domain == 0)
+        {
+            domain = GLibNative.g_quark_from_string("mailchecker-assets-error");
+            _assetsErrorQuark = domain;
+        }
+
         var err = GLibNative.g_error_new_literal(domain, code, message);
         try
         {
@@ -546,6 +527,26 @@ internal sealed class LinuxMainWindow : IDisposable
     {
         // Returning NULL prevents popup/new-window creation.
         return IntPtr.Zero;
+    }
+
+    private string? ChooseBackupFile(bool export)
+    {
+        var dialog = GtkNative.gtk_file_chooser_native_new(AppStrings.BackupTitle(export, _language),
+            _window, export ? 1 : 0, IntPtr.Zero, IntPtr.Zero);
+        if (dialog == IntPtr.Zero) return null;
+        try
+        {
+            if (export)
+            {
+                GtkNative.gtk_file_chooser_set_current_name(dialog, $"MailChecker-{DateTime.Now:yyyy-MM-dd}.json");
+                GtkNative.gtk_file_chooser_set_do_overwrite_confirmation(dialog, 1);
+            }
+            if (GtkNative.gtk_native_dialog_run(dialog) != -3) return null; // GTK_RESPONSE_ACCEPT
+            var path = GtkNative.gtk_file_chooser_get_filename(dialog);
+            try { return Marshal.PtrToStringUTF8(path); }
+            finally { GLibNative.g_free(path); }
+        }
+        finally { GLibNative.g_object_unref(dialog); }
     }
 
     private void OnDownloadStarted(IntPtr webContext, IntPtr download, IntPtr userData)
@@ -739,26 +740,18 @@ internal sealed class LinuxMainWindow : IDisposable
         GtkNative.gtk_widget_set_halign(buttons, GtkNative.GtkAlignStart);
 
         var retryBtn = GtkNative.gtk_button_new_with_label(AppStrings.FallbackRetryButton(_language));
-        GtkCallback0 onRetry = (_, _) => InitializeContent();
-        _fallbackDelegates.Add(onRetry);
-        GLibNative.g_signal_connect_data(
-            retryBtn,
-            "clicked",
-            Marshal.GetFunctionPointerForDelegate(onRetry),
-            IntPtr.Zero,
-            IntPtr.Zero,
-            0);
+        var retrySignalId = GLibNative.ConnectSignal(retryBtn, "clicked", new GtkCallback0((_, _) => InitializeContent()));
+        if (retrySignalId != 0)
+        {
+            _fallbackSignals.Add((retryBtn, retrySignalId));
+        }
 
         var quitBtn = GtkNative.gtk_button_new_with_label(AppStrings.LinuxFallbackQuitButton(_language));
-        GtkCallback0 onQuit = (_, _) => _onQuitApplication();
-        _fallbackDelegates.Add(onQuit);
-        GLibNative.g_signal_connect_data(
-            quitBtn,
-            "clicked",
-            Marshal.GetFunctionPointerForDelegate(onQuit),
-            IntPtr.Zero,
-            IntPtr.Zero,
-            0);
+        var quitSignalId = GLibNative.ConnectSignal(quitBtn, "clicked", new GtkCallback0((_, _) => _onQuitApplication()));
+        if (quitSignalId != 0)
+        {
+            _fallbackSignals.Add((quitBtn, quitSignalId));
+        }
 
         GtkNative.gtk_box_pack_start(buttons, retryBtn, 0, 0, 0);
         GtkNative.gtk_box_pack_start(buttons, quitBtn, 0, 0, 0);
@@ -775,40 +768,73 @@ internal sealed class LinuxMainWindow : IDisposable
     private void ClearFallbackPanel()
     {
         _activeFallback = FallbackKind.None;
+
+        foreach (var (instance, handlerId) in _fallbackSignals)
+        {
+            var id = handlerId;
+            GLibNative.DisconnectSignal(instance, ref id);
+        }
+        _fallbackSignals.Clear();
+
         if (_fallbackBox != IntPtr.Zero)
         {
+            var box = _fallbackBox;
+            _fallbackBox = IntPtr.Zero;
             if (_rootContainer != IntPtr.Zero)
             {
-                GtkNative.gtk_container_remove(_rootContainer, _fallbackBox);
+                GtkNative.gtk_container_remove(_rootContainer, box);
             }
-
-            _fallbackBox = IntPtr.Zero;
         }
-
-        _fallbackDelegates.Clear();
     }
 
     private void DetachWebView()
     {
         _bridge.ResetUiReady();
 
+        if (_activeSession is not null)
+        {
+            _activeSession.Detached = true;
+            _activeSession = null;
+        }
+
+        foreach (var (instance, handlerId) in _webViewSignals)
+        {
+            var id = handlerId;
+            GLibNative.DisconnectSignal(instance, ref id);
+        }
+        _webViewSignals.Clear();
+
+        if (_userContentManager != IntPtr.Zero)
+        {
+            WebKitNative.webkit_user_content_manager_unregister_script_message_handler(
+                _userContentManager,
+                ScriptMessageHandlerName);
+            _userContentManager = IntPtr.Zero;
+        }
+
         if (_webView != IntPtr.Zero)
         {
+            var view = _webView;
+            _webView = IntPtr.Zero;
+
+            WebKitNative.webkit_web_view_stop_loading(view);
+
             if (_rootContainer != IntPtr.Zero)
             {
-                GtkNative.gtk_container_remove(_rootContainer, _webView);
+                GtkNative.gtk_container_remove(_rootContainer, view);
             }
-
-            _webView = IntPtr.Zero;
+            else
+            {
+                GtkNative.gtk_widget_destroy(view);
+            }
         }
 
         if (_webContext != IntPtr.Zero)
         {
-            GLibNative.g_object_unref(_webContext);
+            var ctx = _webContext;
             _webContext = IntPtr.Zero;
+            GLibNative.g_object_unref(ctx);
         }
-
-        _webViewDelegates.Clear();
     }
 
     private static void ApplyNativeGtkTheme(bool lightTheme)
@@ -843,11 +869,11 @@ internal sealed class LinuxMainWindow : IDisposable
 
         if (_window != IntPtr.Zero)
         {
-            GtkNative.gtk_widget_destroy(_window);
+            GLibNative.DisconnectSignal(_window, ref _windowDeleteSignalId);
+            var win = _window;
             _window = IntPtr.Zero;
             _rootContainer = IntPtr.Zero;
+            GtkNative.gtk_widget_destroy(win);
         }
-
-        _windowDelegates.Clear();
     }
 }

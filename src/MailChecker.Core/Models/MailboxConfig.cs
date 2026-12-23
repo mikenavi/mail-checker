@@ -62,6 +62,31 @@ public sealed class MailboxConfig
 
     public string EffectiveFolderName =>
         string.IsNullOrWhiteSpace(FolderName) ? "INBOX" : FolderName.Trim();
+
+    public static string NormalizeFolderIdentity(string? folderName)
+    {
+        var normalized = string.IsNullOrWhiteSpace(folderName) ? "INBOX" : folderName.Trim();
+        return string.Equals(normalized, "INBOX", StringComparison.OrdinalIgnoreCase)
+            ? "INBOX"
+            : normalized;
+    }
+
+    /// <summary>
+    /// Compares the IMAP monitoring identity (server, port, case-sensitive username, and folder).
+    /// Used to reset unread baselines when target mailbox identity changes (even while disabled).
+    /// </summary>
+    public bool HasSameMonitoringIdentity(MailboxConfig other)
+    {
+        ArgumentNullException.ThrowIfNull(other);
+
+        return string.Equals(ImapHost.Trim(), other.ImapHost.Trim(), StringComparison.OrdinalIgnoreCase) &&
+               ImapPort == other.ImapPort &&
+               string.Equals(Username.Trim(), other.Username.Trim(), StringComparison.Ordinal) &&
+               string.Equals(
+                   NormalizeFolderIdentity(FolderName),
+                   NormalizeFolderIdentity(other.FolderName),
+                   StringComparison.Ordinal);
+    }
 }
 
 public sealed record MailboxValidationResult(bool IsValid, IReadOnlyList<string> Errors)

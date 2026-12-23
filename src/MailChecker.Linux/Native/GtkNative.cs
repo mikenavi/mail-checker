@@ -71,6 +71,22 @@ internal static class GtkNative
     [DllImport(LibGtk3, CallingConvention = CallingConvention.Cdecl)]
     public static extern void gtk_main_quit();
 
+    [DllImport(LibGtk3, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr gtk_file_chooser_native_new(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string title, IntPtr parent, int action, IntPtr accept, IntPtr cancel);
+
+    [DllImport(LibGtk3, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void gtk_file_chooser_set_current_name(IntPtr dialog, [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+
+    [DllImport(LibGtk3, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void gtk_file_chooser_set_do_overwrite_confirmation(IntPtr dialog, int enabled);
+
+    [DllImport(LibGtk3, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int gtk_native_dialog_run(IntPtr dialog);
+
+    [DllImport(LibGtk3, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr gtk_file_chooser_get_filename(IntPtr dialog);
+
     // Window & widgets
     [DllImport(LibGtk3, CallingConvention = CallingConvention.Cdecl)]
     public static extern IntPtr gtk_window_new(int type);
@@ -165,6 +181,11 @@ internal static class GtkNative
         IntPtr screen,
         IntPtr provider,
         uint priority);
+
+    [DllImport(LibGtk3, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void gtk_style_context_remove_provider_for_screen(
+        IntPtr screen,
+        IntPtr provider);
 
     [DllImport(LibGtk3, CallingConvention = CallingConvention.Cdecl)]
     public static extern IntPtr gtk_css_provider_new();

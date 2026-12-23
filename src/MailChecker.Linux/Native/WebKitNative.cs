@@ -183,6 +183,9 @@ internal static class WebKitNative
         [MarshalAs(UnmanagedType.LPUTF8Str)] string uri);
 
     [DllImport(LogicalWebKit, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void webkit_web_view_stop_loading(IntPtr webView);
+
+    [DllImport(LogicalWebKit, CallingConvention = CallingConvention.Cdecl)]
     public static extern IntPtr webkit_web_view_get_uri(IntPtr webView);
 
     [DllImport(LogicalWebKit, CallingConvention = CallingConvention.Cdecl)]
@@ -196,6 +199,11 @@ internal static class WebKitNative
     // UserContentManager & JavaScriptCore
     [DllImport(LogicalWebKit, CallingConvention = CallingConvention.Cdecl)]
     public static extern int webkit_user_content_manager_register_script_message_handler(
+        IntPtr manager,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+
+    [DllImport(LogicalWebKit, CallingConvention = CallingConvention.Cdecl)]
+    public static extern void webkit_user_content_manager_unregister_script_message_handler(
         IntPtr manager,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
 

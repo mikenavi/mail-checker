@@ -276,8 +276,22 @@ fi
 
 echo "==> Build complete: ${BIN_PATH}"
 
+escape_desktop_exec() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//\`/\\\`}"
+    s="${s//\$/\\\$}"
+    s="${s//%/%%}"
+    printf '%s' "${s}"
+}
+
 if [[ "${INSTALL_USER}" == "true" ]]; then
-    XDG_DATA="${XDG_DATA_HOME:-${HOME}/.local/share}"
+    if [[ -n "${XDG_DATA_HOME:-}" && "${XDG_DATA_HOME}" == /* ]]; then
+        XDG_DATA="${XDG_DATA_HOME}"
+    else
+        XDG_DATA="${HOME}/.local/share"
+    fi
     APP_INSTALL_DIR="${XDG_DATA}/mailchecker/app"
     USER_BIN_DIR="${HOME}/.local/bin"
     APPLICATIONS_DIR="${XDG_DATA}/applications"
@@ -285,9 +299,19 @@ if [[ "${INSTALL_USER}" == "true" ]]; then
     LAUNCHER_LINK="${USER_BIN_DIR}/mailchecker"
     DESKTOP_FILE="${APPLICATIONS_DIR}/mailchecker.desktop"
 
-    if [[ -x "${INSTALLED_BIN}" ]]; then
+    RESOLVED_OUTPUT_DIR="$(cd -- "${OUTPUT_DIR}" && pwd -P)"
+    RESOLVED_INSTALL_DIR=""
+    if [[ -d "${APP_INSTALL_DIR}" ]]; then
+        RESOLVED_INSTALL_DIR="$(cd -- "${APP_INSTALL_DIR}" && pwd -P)"
+    fi
+    if [[ -n "${RESOLVED_INSTALL_DIR}" && "${RESOLVED_OUTPUT_DIR}" == "${RESOLVED_INSTALL_DIR}" ]]; then
+        echo "Error: --output (${RESOLVED_OUTPUT_DIR}) matches the user install directory (${APP_INSTALL_DIR}). Choose a separate output directory." >&2
+        exit 1
+    fi
+
+    if [[ -x "${BIN_PATH}" ]]; then
         echo "==> Sending graceful --exit to any running instance..."
-        if ! "${INSTALLED_BIN}" --exit; then
+        if ! "${BIN_PATH}" --exit; then
             echo "Error: running MailChecker instance did not exit cleanly. Close it from the tray and retry." >&2
             exit 1
         fi
@@ -296,7 +320,8 @@ if [[ "${INSTALL_USER}" == "true" ]]; then
     echo "==> Installing to ${APP_INSTALL_DIR}..."
     mkdir -p "$(dirname -- "${APP_INSTALL_DIR}")" "${USER_BIN_DIR}" "${APPLICATIONS_DIR}"
     rm -rf "${APP_INSTALL_DIR}.new" "${APP_INSTALL_DIR}.old"
-    cp -a "${OUTPUT_DIR}" "${APP_INSTALL_DIR}.new"
+    mkdir -p "${APP_INSTALL_DIR}.new"
+    cp -a "${OUTPUT_DIR}/." "${APP_INSTALL_DIR}.new/"
     if [[ -d "${APP_INSTALL_DIR}" ]]; then
         mv "${APP_INSTALL_DIR}" "${APP_INSTALL_DIR}.old"
     fi
@@ -323,6 +348,7 @@ if [[ "${INSTALL_USER}" == "true" ]]; then
         ICON_NAME="mail-unread"
     fi
 
+    ESCAPED_EXEC="$(escape_desktop_exec "${INSTALLED_BIN}")"
     cat > "${DESKTOP_FILE}" <<EOF
 [Desktop Entry]
 Type=Application
@@ -333,7 +359,7 @@ GenericName=IMAP Mail Notifier
 GenericName[ru]=Проверка почты IMAP
 Comment=Monitor multiple IMAP mail accounts from the system tray
 Comment[ru]=Фоновая проверка почтовых ящиков IMAP в системном трее
-Exec="${INSTALLED_BIN}"
+Exec="${ESCAPED_EXEC}"
 Icon=${ICON_NAME}
 Terminal=false
 Categories=Network;Email;

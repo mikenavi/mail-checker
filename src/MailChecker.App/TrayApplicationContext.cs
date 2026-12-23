@@ -23,6 +23,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ISoundNotifier _soundNotifier;
     private readonly MailMonitorCoordinator _coordinator;
     private readonly IAppLogger _logger;
+    private readonly GitHubReleaseUpdateChecker _updateChecker = new();
+    private readonly NotificationPauseExpiryScheduler _pauseExpiryScheduler = new();
 
     private readonly Control _uiMarshaller;
     private readonly NotifyIcon _notifyIcon;
@@ -43,11 +45,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly ToolStripMenuItem _refreshMenuItem = new();
     private readonly ToolStripMenuItem _manageMenuItem = new();
     private readonly ToolStripMenuItem _notificationsMenuItem = new() { CheckOnClick = false };
+    private readonly ToolStripMenuItem _resumeAlertsMenuItem = new();
+    private readonly ToolStripMenuItem _pauseAlertsMenuItem = new();
+    private readonly ToolStripMenuItem _pauseOneHourMenuItem = new();
+    private readonly ToolStripMenuItem _pauseUntilMorningMenuItem = new();
     private readonly ToolStripMenuItem _autoStartMenuItem = new() { CheckOnClick = false };
-    private readonly ToolStripMenuItem _menuSizeMenuItem = new();
-    private readonly ToolStripMenuItem _smallMenuSizeItem = new() { CheckOnClick = false };
-    private readonly ToolStripMenuItem _mediumMenuSizeItem = new() { CheckOnClick = false };
-    private readonly ToolStripMenuItem _largeMenuSizeItem = new() { CheckOnClick = false };
     private readonly ToolStripMenuItem _themeMenuItem = new();
     private readonly ToolStripMenuItem _languageMenuItem = new();
     private readonly ToolStripMenuItem _englishMenuItem = new()
@@ -92,6 +94,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _ = _uiMarshaller.Handle;
 
         _settings = settingsStore.Load();
+        if (_settings.NotificationsPausedUntilUtc.HasValue &&
+            !NotificationPauseSchedule.IsActive(_settings.NotificationsPausedUntilUtc, DateTimeOffset.UtcNow))
+        {
+            _settings.NotificationsPausedUntilUtc = null;
+        }
         Theme.Skin = _settings.Skin;
         AppStrings.CurrentLanguage = _settings.Language;
         TrySyncStartupFlagFromRegistry();
@@ -126,6 +133,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _coordinator.ApplySettings(_settings);
         _currentState = _coordinator.CurrentState;
         UpdateTrayVisuals(_currentState);
+        SchedulePauseExpiryIfNeeded();
 
         // При первом запуске (0 ящиков) сразу показываем окно настройки, если не передан --minimized.
         if (!startMinimized && _settings.Mailboxes.Count == 0)
@@ -258,7 +266,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private void OpenMailbox(MailboxSnapshot mailbox)
     {
         if (!_webLauncher.TryOpen(mailbox.WebmailUrl, out var error))
+        {
+            _lastNotificationWebUrl = null;
             _notifyIcon.ShowBalloonTip(4000, mailbox.DisplayName, error ?? AppStrings.TrayOpenMailboxUrlMissing(_settings.Language), ToolTipIcon.Warning);
+        }
     }
 
     private void OnBalloonTipClicked(object? sender, EventArgs e)
@@ -309,7 +320,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
             if (notification.ShouldShowSystemNotification)
             {
-                _lastNotificationWebUrl = notification.WebmailUrl;
+                _lastNotificationWebUrl = string.IsNullOrWhiteSpace(notification.WebmailUrl)
+                    ? null
+                    : notification.WebmailUrl;
                 var (title, body) = UnreadNotificationEngine.FormatNotificationText(notification, _settings.Language);
                 _notifyIcon.BalloonTipTitle = title;
                 _notifyIcon.BalloonTipText = body;
@@ -529,18 +542,18 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _notificationsMenuItem.Click += (_, _) => ToggleGlobalNotificationsFromTray();
         _trayMenu.Items.Add(_notificationsMenuItem);
 
+        _resumeAlertsMenuItem.Click += (_, _) => SetNotificationPauseFromTray(NotificationPausePreset.Resume);
+        _trayMenu.Items.Add(_resumeAlertsMenuItem);
+
+        _pauseOneHourMenuItem.Click += (_, _) => SetNotificationPauseFromTray(NotificationPausePreset.OneHour);
+        _pauseUntilMorningMenuItem.Click += (_, _) => SetNotificationPauseFromTray(NotificationPausePreset.UntilMorning);
+        _pauseAlertsMenuItem.DropDownItems.Add(_pauseOneHourMenuItem);
+        _pauseAlertsMenuItem.DropDownItems.Add(_pauseUntilMorningMenuItem);
+        ConfigureSubMenu(_pauseAlertsMenuItem);
+        _trayMenu.Items.Add(_pauseAlertsMenuItem);
+
         _autoStartMenuItem.Click += (_, _) => ToggleAutoStartFromTray();
         _trayMenu.Items.Add(_autoStartMenuItem);
-
-        _smallMenuSizeItem.Click += (_, _) => SwitchMenuSizeFromTray(TrayMenuSizes.Small);
-        _mediumMenuSizeItem.Click += (_, _) => SwitchMenuSizeFromTray(TrayMenuSizes.Medium);
-        _largeMenuSizeItem.Click += (_, _) => SwitchMenuSizeFromTray(TrayMenuSizes.Large);
-        _menuSizeMenuItem.DropDownItems.Add(_smallMenuSizeItem);
-        _menuSizeMenuItem.DropDownItems.Add(_mediumMenuSizeItem);
-        _menuSizeMenuItem.DropDownItems.Add(_largeMenuSizeItem);
-        ConfigureSubMenu(_menuSizeMenuItem);
-        _menuSizeMenuItem.DropDownOpening += (_, _) => UpdateMenuSizeChecks();
-        _trayMenu.Items.Add(_menuSizeMenuItem);
 
         _englishMenuItem.Click += (_, _) => SwitchLanguageFromTray(AppLanguages.English);
         _russianMenuItem.Click += (_, _) => SwitchLanguageFromTray(AppLanguages.Russian);
@@ -573,11 +586,17 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _trayMenu.Opening += (_, _) =>
         {
             if (_mailboxMenu.Visible) _mailboxMenu.Close();
+            if (_settings.NotificationsPausedUntilUtc.HasValue &&
+                !NotificationPauseSchedule.IsActive(_settings.NotificationsPausedUntilUtc, DateTimeOffset.UtcNow))
+            {
+                HandlePauseExpiredOnUi();
+            }
+
+            UpdatePauseMenuItems();
             ApplyMenuMetrics(_trayMenu, _settings.TrayMenuSize);
             _refreshMenuItem.Enabled = _coordinator.CurrentState.ActiveMailboxCount > 0;
             _notificationsMenuItem.Checked = _settings.SoundEnabled || _settings.SystemNotificationsEnabled;
             _autoStartMenuItem.Checked = _settings.LaunchOnStartup;
-            UpdateMenuSizeChecks();
             _englishMenuItem.Checked = string.Equals(_settings.Language, AppLanguages.English, StringComparison.OrdinalIgnoreCase);
             _russianMenuItem.Checked = string.Equals(_settings.Language, AppLanguages.Russian, StringComparison.OrdinalIgnoreCase);
         };
@@ -589,11 +608,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _refreshMenuItem.Text = AppStrings.TrayMenuCheckNow(lang);
         _manageMenuItem.Text = AppStrings.TrayMenuManageMailboxes(lang);
         _notificationsMenuItem.Text = AppStrings.TrayMenuSoundAndNotifications(lang).Replace("&", "&&");
+        _pauseAlertsMenuItem.Text = AppStrings.TrayMenuPauseAlerts(lang);
+        _pauseOneHourMenuItem.Text = AppStrings.TrayMenuPauseOneHour(lang);
+        _pauseUntilMorningMenuItem.Text = AppStrings.TrayMenuPauseUntilMorning(lang);
+        UpdatePauseMenuItems();
         _autoStartMenuItem.Text = AppStrings.TrayMenuLaunchOnStartup(lang);
-        _menuSizeMenuItem.Text = AppStrings.TrayMenuSize(lang);
-        _smallMenuSizeItem.Text = AppStrings.TrayMenuSizeOption(TrayMenuSizes.Small, lang);
-        _mediumMenuSizeItem.Text = AppStrings.TrayMenuSizeOption(TrayMenuSizes.Medium, lang);
-        _largeMenuSizeItem.Text = AppStrings.TrayMenuSizeOption(TrayMenuSizes.Large, lang);
         _themeMenuItem.Text = AppStrings.TrayMenuTheme(lang);
         foreach (ToolStripMenuItem item in _themeMenuItem.DropDownItems)
         {
@@ -605,28 +624,105 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _exitMenuItem.Text = AppStrings.TrayMenuExit(lang);
     }
 
-    private void UpdateMenuSizeChecks()
+    private void UpdatePauseMenuItems()
     {
-        var current = TrayMenuSizes.Normalize(_settings.TrayMenuSize);
-        _smallMenuSizeItem.Checked = string.Equals(current, TrayMenuSizes.Small, StringComparison.OrdinalIgnoreCase);
-        _mediumMenuSizeItem.Checked = string.Equals(current, TrayMenuSizes.Medium, StringComparison.OrdinalIgnoreCase);
-        _largeMenuSizeItem.Checked = string.Equals(current, TrayMenuSizes.Large, StringComparison.OrdinalIgnoreCase);
+        var now = DateTimeOffset.UtcNow;
+        var activeUntil = NotificationPauseSchedule.NormalizeActive(_settings.NotificationsPausedUntilUtc, now);
+        if (activeUntil.HasValue)
+        {
+            var untilText = NotificationPauseSchedule.FormatUntil(activeUntil.Value, now, _settings.Language);
+            _resumeAlertsMenuItem.Text = AppStrings.TrayMenuResumeAlerts(untilText, _settings.Language);
+            _resumeAlertsMenuItem.Visible = true;
+        }
+        else
+        {
+            _resumeAlertsMenuItem.Visible = false;
+        }
     }
 
-    private void SwitchMenuSizeFromTray(string menuSize)
+    private void SetNotificationPauseFromTray(NotificationPausePreset preset)
     {
-        var normalized = TrayMenuSizes.Normalize(menuSize);
-        if (string.Equals(_settings.TrayMenuSize, normalized, StringComparison.OrdinalIgnoreCase))
+        var next = _settings.Clone();
+        next.NotificationsPausedUntilUtc = NotificationPauseSchedule.CalculatePauseUntilUtc(preset, DateTimeOffset.UtcNow);
+        if (TryCommitFromTray(next))
+        {
+            _mainForm?.SyncNotificationsPausedUntil(next.NotificationsPausedUntilUtc);
+        }
+    }
+
+    private void SchedulePauseExpiryIfNeeded()
+    {
+        var activeUntil = NotificationPauseSchedule.NormalizeActive(_settings.NotificationsPausedUntilUtc, DateTimeOffset.UtcNow);
+        _pauseExpiryScheduler.Schedule(activeUntil, () => PostToUi(HandlePauseExpiredOnUi));
+    }
+
+    private void HandlePauseExpiredOnUi()
+    {
+        if (_exiting || _disposed || !_settings.NotificationsPausedUntilUtc.HasValue)
         {
             return;
         }
 
-        var next = _settings.Clone();
-        next.TrayMenuSize = normalized;
-        if (TryCommitFromTray(next))
+        if (NotificationPauseSchedule.IsActive(_settings.NotificationsPausedUntilUtc, DateTimeOffset.UtcNow))
         {
-            _mainForm?.SyncTrayMenuSize(normalized);
+            SchedulePauseExpiryIfNeeded();
+            return;
         }
+
+        _settings.NotificationsPausedUntilUtc = null;
+        _coordinator.ApplySettings(_settings);
+        _currentState = _coordinator.CurrentState;
+        UpdatePauseMenuItems();
+        UpdateTrayVisuals(_currentState);
+        _mainForm?.SyncNotificationsPausedUntil(null);
+    }
+
+    private Task<TestNotificationResult> SendTestNotificationAsync(string language)
+    {
+        var tcs = new TaskCompletionSource<TestNotificationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void Execute()
+        {
+            if (_exiting || _disposed)
+            {
+                tcs.TrySetResult(new TestNotificationResult(false, AppStrings.TestNotificationUnavailable(language)));
+                return;
+            }
+
+            try
+            {
+                _soundNotifier.PlayNewMailSound(_settings.CustomSoundPath);
+                _lastNotificationWebUrl = null;
+                _notifyIcon.BalloonTipTitle = AppStrings.TestNotificationTitle(language);
+                _notifyIcon.BalloonTipText = AppStrings.TestNotificationBody(language);
+                _notifyIcon.BalloonTipIcon = ToolTipIcon.Info;
+                _notifyIcon.ShowBalloonTip(5000);
+                tcs.TrySetResult(new TestNotificationResult(true));
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn($"Failed to display test notification: {ex.Message}");
+                tcs.TrySetResult(new TestNotificationResult(false, AppStrings.TestNotificationUnavailable(language)));
+            }
+        }
+
+        if (!_uiMarshaller.IsDisposed && _uiMarshaller.IsHandleCreated)
+        {
+            if (!_uiMarshaller.InvokeRequired)
+            {
+                Execute();
+            }
+            else
+            {
+                PostToUi(Execute);
+            }
+        }
+        else
+        {
+            tcs.TrySetResult(new TestNotificationResult(false, AppStrings.TestNotificationUnavailable(language)));
+        }
+
+        return tcs.Task;
     }
 
     private void SwitchLanguageFromTray(string language)
@@ -647,12 +743,16 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void ToggleGlobalNotificationsFromTray()
     {
-        var currentlyOn = _settings.SoundEnabled || _settings.SystemNotificationsEnabled;
-        var nextState = !currentlyOn;
         var next = _settings.Clone();
-        next.SoundEnabled = next.SystemNotificationsEnabled = nextState;
+        next.ToggleGlobalNotificationsFromTray();
         if (TryCommitFromTray(next))
-            _mainForm?.SyncGlobalNotificationToggles(nextState, nextState);
+        {
+            _mainForm?.SyncGlobalNotificationToggles(
+                next.SoundEnabled,
+                next.SystemNotificationsEnabled,
+                next.RestoreSoundEnabled,
+                next.RestoreSystemNotificationsEnabled);
+        }
     }
 
     private void ToggleAutoStartFromTray()
@@ -673,6 +773,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         catch (Exception ex)
         {
             _logger.Error("Ошибка изменения настроек из трея.", ex);
+            _lastNotificationWebUrl = null;
             _notifyIcon.ShowBalloonTip(4000, AppStrings.TraySettingsNotSavedTitle(_settings.Language), ex.Message, ToolTipIcon.Warning);
             return false;
         }
@@ -683,6 +784,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         next.Normalize();
         var previousLanguage = _settings.Language;
         var previousMenuSize = _settings.TrayMenuSize;
+        var previousPause = _settings.NotificationsPausedUntilUtc;
         _writer.Save(_settings, next, mailboxId, password);
         _settings = next.Clone();
         AppStrings.CurrentLanguage = _settings.Language;
@@ -702,10 +804,17 @@ internal sealed class TrayApplicationContext : ApplicationContext
             ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) { mailboxId }
             : null;
         _coordinator.ApplySettings(_settings, restart);
+        _currentState = _coordinator.CurrentState;
+
+        if (previousPause != _settings.NotificationsPausedUntilUtc)
+        {
+            SchedulePauseExpiryIfNeeded();
+            UpdatePauseMenuItems();
+            UpdateTrayVisuals(_currentState);
+        }
 
         if (!string.Equals(previousLanguage, _settings.Language, StringComparison.OrdinalIgnoreCase))
         {
-            _currentState = _coordinator.CurrentState;
             UpdateServiceMenuTexts();
             UpdateTrayVisuals(_currentState);
             _mainForm?.ApplyLanguage(_settings.Language);
@@ -734,7 +843,9 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 webLauncher: _webLauncher,
                 coordinator: _coordinator,
                 logger: _logger,
-                onSettingsCommitted: CommitSettings);
+                onSettingsCommitted: CommitSettings,
+                updateChecker: _updateChecker,
+                sendTestNotificationAsync: SendTestNotificationAsync);
         }
 
         if (!_mainForm.Visible)
@@ -760,6 +871,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _exiting = true;
         _logger.Info("Завершение Почтовой чекалки.");
         _activationWatchCts.Cancel();
+        _pauseExpiryScheduler.Cancel();
 
         _coordinator.StateChanged -= OnCoordinatorStateChanged;
         _coordinator.MailIncreased -= OnCoordinatorMailIncreased;
@@ -812,6 +924,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
             }
 
             _activationWatchCts.Dispose();
+            _pauseExpiryScheduler.Dispose();
+            _updateChecker.Dispose();
 
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();

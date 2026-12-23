@@ -38,6 +38,12 @@ internal struct GDBusInterfaceVTable
 internal delegate int GSourceFunc(IntPtr userData);
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+internal delegate void GDestroyNotify(IntPtr data);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+internal delegate void GClosureNotify(IntPtr data, IntPtr closure);
+
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 internal delegate void GAsyncReadyCallback(IntPtr sourceObject, IntPtr asyncResult, IntPtr userData);
 
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -114,6 +120,10 @@ internal static class GLibNative
     private static readonly IntPtr IdleCallbackPtr = Marshal.GetFunctionPointerForDelegate(IdleCallback);
     private static readonly GSourceFunc TimeoutCallback = OnTimeoutInvoke;
     private static readonly IntPtr TimeoutCallbackPtr = Marshal.GetFunctionPointerForDelegate(TimeoutCallback);
+    private static readonly GDestroyNotify DestroyNotifyCallback = OnFreeGCHandle;
+    public static readonly IntPtr DestroyNotifyFreeHandlePtr = Marshal.GetFunctionPointerForDelegate(DestroyNotifyCallback);
+    private static readonly GClosureNotify ClosureNotifyCallback = OnClosureNotifyFreeGCHandle;
+    public static readonly IntPtr ClosureNotifyFreeHandlePtr = Marshal.GetFunctionPointerForDelegate(ClosureNotifyCallback);
 
     // GLib memory & error helpers
     [DllImport(LibGLib, CallingConvention = CallingConvention.Cdecl)]
@@ -129,7 +139,7 @@ internal static class GLibNative
     public static extern void g_error_free(IntPtr error);
 
     [DllImport(LibGLib, CallingConvention = CallingConvention.Cdecl)]
-    public static extern uint g_quark_from_static_string([MarshalAs(UnmanagedType.LPUTF8Str)] string str);
+    public static extern uint g_quark_from_string([MarshalAs(UnmanagedType.LPUTF8Str)] string str);
 
     [DllImport(LibGLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern IntPtr g_error_new_literal(
@@ -237,6 +247,9 @@ internal static class GLibNative
 
     [DllImport(LibGLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern IntPtr g_variant_get_variant(IntPtr value);
+
+    [DllImport(LibGLib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern uint g_variant_classify(IntPtr value);
 
     [DllImport(LibGLib, CallingConvention = CallingConvention.Cdecl)]
     public static extern IntPtr g_variant_ref_sink(IntPtr value);
@@ -452,6 +465,68 @@ internal static class GLibNative
         g_idle_add(IdleCallbackPtr, GCHandle.ToIntPtr(handle));
     }
 
+    public static Task RunOnMainLoopAsync(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        PostToMainLoop(() =>
+        {
+            try
+            {
+                action();
+                tcs.TrySetResult(null);
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        });
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// Connects a GObject signal while binding the managed delegate lifetime directly to
+    /// GLib's GClosureNotify callback, preventing premature GC or leaks on disconnect/destroy.
+    /// </summary>
+    public static nuint ConnectSignal(IntPtr instance, string detailedSignal, Delegate handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        if (instance == IntPtr.Zero)
+        {
+            return 0;
+        }
+
+        var handle = GCHandle.Alloc(handler);
+        var handlerId = g_signal_connect_data(
+            instance,
+            detailedSignal,
+            Marshal.GetFunctionPointerForDelegate(handler),
+            GCHandle.ToIntPtr(handle),
+            ClosureNotifyFreeHandlePtr,
+            0);
+
+        if (handlerId == 0)
+        {
+            handle.Free();
+        }
+
+        return handlerId;
+    }
+
+    public static void DisconnectSignal(IntPtr instance, ref nuint handlerId)
+    {
+        if (instance != IntPtr.Zero && handlerId != 0)
+        {
+            var id = handlerId;
+            handlerId = 0;
+            g_signal_handler_disconnect(instance, id);
+        }
+        else
+        {
+            handlerId = 0;
+        }
+    }
+
     public static void ScheduleOnceOnMainLoop(uint delayMs, Action action)
     {
         ArgumentNullException.ThrowIfNull(action);
@@ -576,6 +651,19 @@ internal static class GLibNative
     {
         InvokeAndFreeHandle(userData);
         return GSourceRemove;
+    }
+
+    private static void OnFreeGCHandle(IntPtr data)
+    {
+        if (data != IntPtr.Zero)
+        {
+            GCHandle.FromIntPtr(data).Free();
+        }
+    }
+
+    private static void OnClosureNotifyFreeGCHandle(IntPtr data, IntPtr closure)
+    {
+        OnFreeGCHandle(data);
     }
 
     private static void InvokeAndFreeHandle(IntPtr userData)

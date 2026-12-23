@@ -128,6 +128,7 @@ internal sealed class SyntheticMailboxBehavior
     private readonly object _sync = new();
     private readonly Queue<int> _unreadSequence = new();
     private readonly Queue<ImapCheckException> _connectFailures = new();
+    private readonly Queue<Exception> _getUnreadFailures = new();
     private readonly List<(int TargetCount, TaskCompletionSource<bool> Tcs)> _idleWaiters = new();
 
     private TaskCompletionSource<IdleWakeReason>? _activeIdleWaiter;
@@ -140,6 +141,8 @@ internal sealed class SyntheticMailboxBehavior
 
     public bool SupportsIdle { get; set; } = true;
     public ImapCheckException? PermanentConnectError { get; set; }
+    public Exception? PermanentIdleError { get; set; }
+    public Func<CancellationToken, Task>? OnBeforeGetUnreadAsync { get; set; }
     public string? ExpectedPassword { get; set; }
 
     public int ConnectAttempts => Volatile.Read(ref _connectAttempts);
@@ -176,6 +179,14 @@ internal sealed class SyntheticMailboxBehavior
         lock (_sync)
         {
             _connectFailures.Enqueue(ex);
+        }
+    }
+
+    public void EnqueueGetUnreadFailure(Exception ex)
+    {
+        lock (_sync)
+        {
+            _getUnreadFailures.Enqueue(ex);
         }
     }
 
@@ -237,11 +248,21 @@ internal sealed class SyntheticMailboxBehavior
         }
     }
 
-    internal int NextUnreadCount()
+    internal async Task<int> NextUnreadCountAsync(CancellationToken ct)
     {
+        if (OnBeforeGetUnreadAsync is not null)
+        {
+            await OnBeforeGetUnreadAsync(ct).ConfigureAwait(false);
+        }
+
         Interlocked.Increment(ref _getUnreadCalls);
         lock (_sync)
         {
+            if (_getUnreadFailures.Count > 0)
+            {
+                throw _getUnreadFailures.Dequeue();
+            }
+
             if (_unreadSequence.Count > 0)
             {
                 _currentUnread = _unreadSequence.Dequeue();
@@ -278,6 +299,11 @@ internal sealed class SyntheticMailboxBehavior
         lock (_sync)
         {
             var currentCount = Interlocked.Increment(ref _idleCalls);
+            if (PermanentIdleError is not null)
+            {
+                throw PermanentIdleError;
+            }
+
             if (_pendingIdleDrop is not null)
             {
                 var ex = _pendingIdleDrop;
@@ -376,7 +402,7 @@ internal sealed class SyntheticImapClientFactory : IImapClientFactory
                 throw new ImapCheckException("Клиент не подключён.");
             }
 
-            return Task.FromResult(_activeBehavior.NextUnreadCount());
+            return _activeBehavior.NextUnreadCountAsync(cancellationToken);
         }
 
         public async Task<IdleWakeReason> IdleUntilChangedAsync(

@@ -110,6 +110,7 @@ function Invoke-GracefulExit {
         }
 
         if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+            try { $proc.Kill() } catch {}
             return 1
         }
 
@@ -257,9 +258,11 @@ if ([string]::IsNullOrWhiteSpace($SourceExe)) {
     $candidates = @(
         (Join-Path $repoRoot 'publish\MailChecker.exe'),
         (Join-Path $repoRoot 'publish\release\MailChecker.exe'),
+        (Join-Path $repoRoot 'publish\windows-release\MailChecker.exe'),
         (Join-Path $repoRoot 'publish\framework-dependent\MailChecker.exe'),
         (Join-Path $repoRoot 'src\MailChecker.App\bin\Release\net10.0-windows\win-x64\publish\MailChecker.exe'),
-        (Join-Path $repoRoot 'publish\release\MailChecker-Standalone.exe')
+        (Join-Path $repoRoot 'publish\release\MailChecker-Standalone.exe'),
+        (Join-Path $repoRoot 'publish\windows-release\MailChecker-Standalone.exe')
     )
 
     foreach ($candidate in $candidates) {

@@ -12,6 +12,23 @@ public enum MailboxConnectionState
     Reconnecting = 7
 }
 
+public enum MailboxEventKind
+{
+    Error = 0,
+    Reconnect = 1,
+    Recovered = 2
+}
+
+/// <summary>
+/// Запись истории ошибок, переподключений и восстановления для одного ящика (хранится только в памяти за сессию).
+/// </summary>
+public sealed record MailboxEventSnapshot(
+    long Id,
+    DateTimeOffset TimestampUtc,
+    MailboxEventKind Kind,
+    string Reason,
+    string Outcome);
+
 /// <summary>
 /// Неизменяемый снимок состояния проверки одного ящика.
 /// </summary>
@@ -27,9 +44,11 @@ public sealed record MailboxSnapshot(
     int? UnreadCount,
     DateTimeOffset? LastCheckedUtc,
     string? LastError,
-    bool UsingIdle)
+    bool UsingIdle,
+    IReadOnlyList<MailboxEventSnapshot>? RecentEvents = null)
 {
     public bool HasError => State is MailboxConnectionState.Error or MailboxConnectionState.AuthError;
+    public IReadOnlyList<MailboxEventSnapshot> Events => RecentEvents ?? Array.Empty<MailboxEventSnapshot>();
 }
 
 /// <summary>
@@ -53,4 +72,5 @@ public sealed record AggregatedMailState(
     int ErrorCount,
     int ActiveMailboxCount,
     bool IsAnyChecking,
-    IReadOnlyList<MailboxSnapshot> Mailboxes);
+    IReadOnlyList<MailboxSnapshot> Mailboxes,
+    DateTimeOffset? NotificationsPausedUntilUtc = null);

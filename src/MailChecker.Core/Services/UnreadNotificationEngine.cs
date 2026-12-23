@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using MailChecker.Core.Localization;
 using MailChecker.Core.Models;
@@ -11,14 +12,34 @@ namespace MailChecker.Core.Services;
 public sealed class UnreadNotificationEngine
 {
     public const int MaxTrayTooltipLength = 127;
+    public const int MaxHistoryEventsPerMailbox = 25;
+    private const int MaxCustomReasonLength = 240;
 
     private readonly object _sync = new();
+    private readonly Func<DateTimeOffset> _clock;
     private readonly List<string> _orderedIds = new();
     private readonly Dictionary<string, MailboxEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _soundEnabled = true;
     private bool _systemNotificationsEnabled = true;
+    private DateTimeOffset? _notificationsPausedUntilUtc;
     private string _language = AppLanguages.Default;
+    private long _nextEventId;
+
+    public UnreadNotificationEngine(Func<DateTimeOffset>? clock = null)
+    {
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+    }
+
+    private sealed record StoredMailboxEvent(
+        long Id,
+        DateTimeOffset TimestampUtc,
+        MailboxEventKind Kind,
+        MailboxEventReasonCode ReasonCode,
+        ImapErrorCode? ErrorCode,
+        string? ErrorArgument,
+        string? CustomReason,
+        MailboxEventOutcomeCode OutcomeCode);
 
     private sealed class MailboxEntry
     {
@@ -30,13 +51,16 @@ public sealed class UnreadNotificationEngine
         public ImapErrorCode? LastErrorCode { get; set; }
         public string? LastErrorArgument { get; set; }
         public bool UsingIdle { get; set; }
+        public bool HasUnrecoveredIssue { get; set; }
+        public List<StoredMailboxEvent> Events { get; } = new();
     }
 
     public void Configure(
         IReadOnlyList<MailboxConfig> mailboxes,
         bool soundEnabled,
         bool systemNotificationsEnabled,
-        string? language = null)
+        string? language = null,
+        DateTimeOffset? notificationsPausedUntilUtc = null)
     {
         ArgumentNullException.ThrowIfNull(mailboxes);
 
@@ -44,6 +68,7 @@ public sealed class UnreadNotificationEngine
         {
             _soundEnabled = soundEnabled;
             _systemNotificationsEnabled = systemNotificationsEnabled;
+            _notificationsPausedUntilUtc = notificationsPausedUntilUtc?.ToUniversalTime();
             if (language is not null)
             {
                 _language = AppLanguages.Normalize(language);
@@ -60,8 +85,23 @@ public sealed class UnreadNotificationEngine
 
                 if (_entries.TryGetValue(copy.Id, out var existing))
                 {
+                    var identityChanged = !existing.Config.HasSameMonitoringIdentity(copy);
                     existing.Config = copy;
-                    if (!copy.Enabled)
+                    if (identityChanged)
+                    {
+                        existing.LastKnownUnreadCount = null;
+                        existing.LastCheckedUtc = null;
+                        existing.LastError = null;
+                        existing.LastErrorCode = null;
+                        existing.LastErrorArgument = null;
+                        existing.UsingIdle = false;
+                        existing.HasUnrecoveredIssue = false;
+                        existing.Events.Clear();
+                        existing.State = copy.Enabled
+                            ? MailboxConnectionState.Pending
+                            : MailboxConnectionState.Disabled;
+                    }
+                    else if (!copy.Enabled)
                     {
                         existing.State = MailboxConnectionState.Disabled;
                         existing.LastError = null;
@@ -100,6 +140,14 @@ public sealed class UnreadNotificationEngine
         }
     }
 
+    public void SetNotificationsPausedUntil(DateTimeOffset? pausedUntilUtc)
+    {
+        lock (_sync)
+        {
+            _notificationsPausedUntilUtc = pausedUntilUtc?.ToUniversalTime();
+        }
+    }
+
     /// <summary>
     /// Сбрасывает базовое значение непрочитанных (например, при смене сервера, логина или папки).
     /// </summary>
@@ -114,6 +162,8 @@ public sealed class UnreadNotificationEngine
                 entry.LastErrorCode = null;
                 entry.LastErrorArgument = null;
                 entry.LastCheckedUtc = null;
+                entry.HasUnrecoveredIssue = false;
+                entry.Events.Clear();
                 entry.State = entry.Config.Enabled
                     ? MailboxConnectionState.Pending
                     : MailboxConnectionState.Disabled;
@@ -132,9 +182,90 @@ public sealed class UnreadNotificationEngine
                 entry.LastError = null;
                 entry.LastErrorCode = null;
                 entry.LastErrorArgument = null;
+                entry.HasUnrecoveredIssue = true;
             }
 
             return BuildAggregatedStateUnsafe();
+        }
+    }
+
+    public AggregatedMailState MarkReconnecting(
+        string mailboxId,
+        DateTimeOffset timestampUtc,
+        ImapErrorCode? errorCode,
+        string? errorArgument,
+        string? customReason,
+        MailboxEventOutcomeCode outcomeCode)
+    {
+        lock (_sync)
+        {
+            if (_entries.TryGetValue(mailboxId, out var entry) && entry.Config.Enabled)
+            {
+                entry.State = MailboxConnectionState.Reconnecting;
+                entry.UsingIdle = false;
+                entry.LastError = null;
+                entry.LastErrorCode = null;
+                entry.LastErrorArgument = null;
+                entry.HasUnrecoveredIssue = true;
+
+                var sanitizedCustom = SanitizeCustomReason(customReason);
+                var reasonCode = errorCode.HasValue
+                    ? MailboxEventReasonCode.ImapError
+                    : (sanitizedCustom is not null ? MailboxEventReasonCode.Custom : MailboxEventReasonCode.ImapError);
+
+                AppendEventUnsafe(
+                    entry,
+                    timestampUtc,
+                    MailboxEventKind.Reconnect,
+                    reasonCode,
+                    errorCode ?? (sanitizedCustom is null ? ImapErrorCode.TemporaryCheckError : null),
+                    errorArgument,
+                    sanitizedCustom,
+                    outcomeCode);
+            }
+
+            return BuildAggregatedStateUnsafe(timestampUtc);
+        }
+    }
+
+    public (AggregatedMailState State, MailIncreaseNotification? Notification) RecordIdleFallback(
+        string mailboxId,
+        int unreadCount,
+        DateTimeOffset timestampUtc,
+        MailboxEventReasonCode reasonCode)
+    {
+        var normalizedCount = Math.Max(0, unreadCount);
+
+        lock (_sync)
+        {
+            MailIncreaseNotification? notification = null;
+
+            if (_entries.TryGetValue(mailboxId, out var entry) && entry.Config.Enabled)
+            {
+                var previous = entry.LastKnownUnreadCount;
+                entry.LastKnownUnreadCount = normalizedCount;
+                entry.LastCheckedUtc = timestampUtc;
+                entry.LastError = null;
+                entry.LastErrorCode = null;
+                entry.LastErrorArgument = null;
+                entry.UsingIdle = false;
+                entry.HasUnrecoveredIssue = false;
+                entry.State = MailboxConnectionState.PollingReady;
+
+                AppendEventUnsafe(
+                    entry,
+                    timestampUtc,
+                    MailboxEventKind.Reconnect,
+                    reasonCode,
+                    errorCode: null,
+                    errorArgument: null,
+                    customReason: null,
+                    MailboxEventOutcomeCode.FallbackToPolling);
+
+                notification = TryCreateIncreaseNotificationUnsafe(entry, previous, normalizedCount, timestampUtc);
+            }
+
+            return (BuildAggregatedStateUnsafe(timestampUtc), notification);
         }
     }
 
@@ -169,6 +300,11 @@ public sealed class UnreadNotificationEngine
 
             if (_entries.TryGetValue(mailboxId, out var entry) && entry.Config.Enabled)
             {
+                var wasUnrecovered = entry.HasUnrecoveredIssue ||
+                                     entry.State is MailboxConnectionState.Error
+                                         or MailboxConnectionState.AuthError
+                                         or MailboxConnectionState.Reconnecting;
+
                 var previous = entry.LastKnownUnreadCount;
                 entry.LastKnownUnreadCount = normalizedCount;
                 entry.LastCheckedUtc = checkedUtc;
@@ -176,34 +312,28 @@ public sealed class UnreadNotificationEngine
                 entry.LastErrorCode = null;
                 entry.LastErrorArgument = null;
                 entry.UsingIdle = usingIdle;
+                entry.HasUnrecoveredIssue = false;
                 entry.State = usingIdle
                     ? MailboxConnectionState.IdleListening
                     : MailboxConnectionState.PollingReady;
 
-                // На первом замере фиксируем базовый уровень без ложного всплеска уведомлений.
-                if (previous.HasValue && normalizedCount > previous.Value)
+                if (wasUnrecovered)
                 {
-                    var delta = normalizedCount - previous.Value;
-                    var allowForMailbox = entry.Config.NotificationsEnabled;
-                    var showSystem = allowForMailbox && _systemNotificationsEnabled;
-                    var playSound = allowForMailbox && _soundEnabled;
-
-                    if (showSystem || playSound)
-                    {
-                        notification = new MailIncreaseNotification(
-                            MailboxId: entry.Config.Id,
-                            DisplayName: entry.Config.GetEffectiveDisplayName(_language),
-                            WebmailUrl: entry.Config.WebmailUrl,
-                            PreviousCount: previous.Value,
-                            CurrentCount: normalizedCount,
-                            Delta: delta,
-                            ShouldShowSystemNotification: showSystem,
-                            ShouldPlaySound: playSound);
-                    }
+                    AppendEventUnsafe(
+                        entry,
+                        checkedUtc,
+                        MailboxEventKind.Recovered,
+                        MailboxEventReasonCode.ConnectionRestored,
+                        errorCode: null,
+                        errorArgument: null,
+                        customReason: null,
+                        usingIdle ? MailboxEventOutcomeCode.MonitoringIdle : MailboxEventOutcomeCode.MonitoringPolling);
                 }
+
+                notification = TryCreateIncreaseNotificationUnsafe(entry, previous, normalizedCount, checkedUtc);
             }
 
-            return (BuildAggregatedStateUnsafe(), notification);
+            return (BuildAggregatedStateUnsafe(checkedUtc), notification);
         }
     }
 
@@ -222,24 +352,48 @@ public sealed class UnreadNotificationEngine
             if (_entries.TryGetValue(mailboxId, out var entry) && entry.Config.Enabled)
             {
                 entry.State = isAuthError ? MailboxConnectionState.AuthError : MailboxConnectionState.Error;
+                entry.HasUnrecoveredIssue = true;
+                var outcome = isAuthError
+                    ? MailboxEventOutcomeCode.AuthRequired
+                    : MailboxEventOutcomeCode.ErrorShownRetrying;
+
                 if (string.IsNullOrWhiteSpace(errorMessage))
                 {
                     entry.LastErrorCode = ImapErrorCode.DefaultCheckError;
                     entry.LastErrorArgument = null;
                     entry.LastError = null;
+                    AppendEventUnsafe(
+                        entry,
+                        errorUtc,
+                        MailboxEventKind.Error,
+                        MailboxEventReasonCode.ImapError,
+                        ImapErrorCode.DefaultCheckError,
+                        errorArgument: null,
+                        customReason: null,
+                        outcome);
                 }
                 else
                 {
+                    var trimmed = errorMessage.Trim();
                     entry.LastErrorCode = null;
                     entry.LastErrorArgument = null;
-                    entry.LastError = errorMessage.Trim();
+                    entry.LastError = trimmed;
+                    AppendEventUnsafe(
+                        entry,
+                        errorUtc,
+                        MailboxEventKind.Error,
+                        MailboxEventReasonCode.Custom,
+                        errorCode: null,
+                        errorArgument: null,
+                        SanitizeCustomReason(trimmed),
+                        outcome);
                 }
 
                 entry.LastCheckedUtc = errorUtc;
                 entry.UsingIdle = false;
             }
 
-            return BuildAggregatedStateUnsafe();
+            return BuildAggregatedStateUnsafe(errorUtc);
         }
     }
 
@@ -260,9 +414,20 @@ public sealed class UnreadNotificationEngine
                 entry.LastError = null;
                 entry.LastCheckedUtc = errorUtc;
                 entry.UsingIdle = false;
+                entry.HasUnrecoveredIssue = true;
+
+                AppendEventUnsafe(
+                    entry,
+                    errorUtc,
+                    MailboxEventKind.Error,
+                    MailboxEventReasonCode.ImapError,
+                    errorCode,
+                    errorArgument,
+                    customReason: null,
+                    isAuthError ? MailboxEventOutcomeCode.AuthRequired : MailboxEventOutcomeCode.ErrorShownRetrying);
             }
 
-            return BuildAggregatedStateUnsafe();
+            return BuildAggregatedStateUnsafe(errorUtc);
         }
     }
 
@@ -274,7 +439,92 @@ public sealed class UnreadNotificationEngine
         }
     }
 
-    private AggregatedMailState BuildAggregatedStateUnsafe()
+    private MailIncreaseNotification? TryCreateIncreaseNotificationUnsafe(
+        MailboxEntry entry,
+        int? previous,
+        int normalizedCount,
+        DateTimeOffset checkedUtc)
+    {
+        // На первом замере фиксируем базовый уровень без ложного всплеска уведомлений.
+        if (!previous.HasValue || normalizedCount <= previous.Value)
+        {
+            return null;
+        }
+
+        // При временной паузе обновляем базовый счётчик, но подавляем звук и системные уведомления,
+        // чтобы после окончания паузы не было пачки старых уведомлений.
+        if (NotificationPauseSchedule.IsActive(_notificationsPausedUntilUtc, checkedUtc))
+        {
+            return null;
+        }
+
+        var delta = normalizedCount - previous.Value;
+        var allowForMailbox = entry.Config.NotificationsEnabled;
+        var showSystem = allowForMailbox && _systemNotificationsEnabled;
+        var playSound = allowForMailbox && _soundEnabled;
+
+        if (!showSystem && !playSound)
+        {
+            return null;
+        }
+
+        return new MailIncreaseNotification(
+            MailboxId: entry.Config.Id,
+            DisplayName: entry.Config.GetEffectiveDisplayName(_language),
+            WebmailUrl: entry.Config.WebmailUrl,
+            PreviousCount: previous.Value,
+            CurrentCount: normalizedCount,
+            Delta: delta,
+            ShouldShowSystemNotification: showSystem,
+            ShouldPlaySound: playSound);
+    }
+
+    private void AppendEventUnsafe(
+        MailboxEntry entry,
+        DateTimeOffset timestampUtc,
+        MailboxEventKind kind,
+        MailboxEventReasonCode reasonCode,
+        ImapErrorCode? errorCode,
+        string? errorArgument,
+        string? customReason,
+        MailboxEventOutcomeCode outcomeCode)
+    {
+        var ev = new StoredMailboxEvent(
+            Id: ++_nextEventId,
+            TimestampUtc: timestampUtc.ToUniversalTime(),
+            Kind: kind,
+            ReasonCode: reasonCode,
+            ErrorCode: errorCode,
+            ErrorArgument: errorArgument,
+            CustomReason: customReason,
+            OutcomeCode: outcomeCode);
+
+        entry.Events.Add(ev);
+        if (entry.Events.Count > MaxHistoryEventsPerMailbox)
+        {
+            entry.Events.RemoveRange(0, entry.Events.Count - MaxHistoryEventsPerMailbox);
+        }
+    }
+
+    private static string? SanitizeCustomReason(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var singleLine = raw.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (singleLine.Length == 0)
+        {
+            return null;
+        }
+
+        return singleLine.Length <= MaxCustomReasonLength
+            ? singleLine
+            : singleLine[..(MaxCustomReasonLength - 1)].TrimEnd() + "…";
+    }
+
+    private AggregatedMailState BuildAggregatedStateUnsafe(DateTimeOffset? referenceNowUtc = null)
     {
         var snapshots = new List<MailboxSnapshot>(_orderedIds.Count);
         var totalUnread = 0;
@@ -312,6 +562,33 @@ public sealed class UnreadNotificationEngine
                 ? AppStrings.FormatImapError(entry.LastErrorCode.Value, entry.LastErrorArgument, _language)
                 : entry.LastError;
 
+            IReadOnlyList<MailboxEventSnapshot> recentEvents;
+            if (entry.Events.Count == 0)
+            {
+                recentEvents = Array.Empty<MailboxEventSnapshot>();
+            }
+            else
+            {
+                var list = new List<MailboxEventSnapshot>(entry.Events.Count);
+                for (var i = entry.Events.Count - 1; i >= 0; i--)
+                {
+                    var ev = entry.Events[i];
+                    list.Add(new MailboxEventSnapshot(
+                        Id: ev.Id,
+                        TimestampUtc: ev.TimestampUtc,
+                        Kind: ev.Kind,
+                        Reason: AppStrings.FormatMailboxEventReason(
+                            ev.ReasonCode,
+                            ev.ErrorCode,
+                            ev.ErrorArgument,
+                            ev.CustomReason,
+                            _language),
+                        Outcome: AppStrings.FormatMailboxEventOutcome(ev.OutcomeCode, _language)));
+                }
+
+                recentEvents = list;
+            }
+
             snapshots.Add(new MailboxSnapshot(
                 MailboxId: entry.Config.Id,
                 DisplayName: entry.Config.GetEffectiveDisplayName(_language),
@@ -324,24 +601,33 @@ public sealed class UnreadNotificationEngine
                 UnreadCount: entry.Config.Enabled ? entry.LastKnownUnreadCount : null,
                 LastCheckedUtc: entry.LastCheckedUtc,
                 LastError: resolvedError,
-                UsingIdle: entry.UsingIdle));
+                UsingIdle: entry.UsingIdle,
+                RecentEvents: recentEvents));
         }
+
+        var nowUtc = referenceNowUtc ?? _clock();
+        var activePauseUntil = NotificationPauseSchedule.NormalizeActive(_notificationsPausedUntilUtc, nowUtc);
 
         return new AggregatedMailState(
             TotalUnread: totalUnread,
             ErrorCount: errorCount,
             ActiveMailboxCount: activeCount,
             IsAnyChecking: anyChecking,
-            Mailboxes: snapshots);
+            Mailboxes: snapshots,
+            NotificationsPausedUntilUtc: activePauseUntil);
     }
 
-    public static string FormatTrayTooltip(AggregatedMailState state, string? language = null)
+    public static string FormatTrayTooltip(
+        AggregatedMailState state,
+        string? language = null,
+        DateTimeOffset? nowUtc = null,
+        TimeZoneInfo? localTimeZone = null)
     {
         ArgumentNullException.ThrowIfNull(state);
 
         if (state.ActiveMailboxCount == 0)
         {
-            return AppStrings.TrayTooltipNoMailboxes(language);
+            return TruncateTooltip(AppStrings.TrayTooltipNoMailboxes(language), MaxTrayTooltipLength);
         }
 
         var sb = new StringBuilder();
@@ -366,6 +652,17 @@ public sealed class UnreadNotificationEngine
             sb.Append(" · ").Append(AppStrings.TrayReconnecting(language));
         }
 
+        var effectiveNow = nowUtc ?? DateTimeOffset.UtcNow;
+        if (NotificationPauseSchedule.IsActive(state.NotificationsPausedUntilUtc, effectiveNow))
+        {
+            var untilText = NotificationPauseSchedule.FormatUntil(
+                state.NotificationsPausedUntilUtc!.Value,
+                effectiveNow,
+                language,
+                localTimeZone);
+            sb.Append(" · ").Append(AppStrings.TrayTooltipPausedUntil(untilText, language));
+        }
+
         var unreadAccounts = state.Mailboxes
             .Where(m => m.Enabled && (m.UnreadCount ?? 0) > 0)
             .OrderByDescending(m => m.UnreadCount)
@@ -387,13 +684,47 @@ public sealed class UnreadNotificationEngine
             }
         }
 
-        var text = sb.ToString();
-        if (text.Length <= MaxTrayTooltipLength)
+        return TruncateTooltip(sb.ToString(), MaxTrayTooltipLength);
+    }
+
+    private static string TruncateTooltip(string text, int maxLength)
+    {
+        if (text.Length <= maxLength)
         {
             return text;
         }
 
-        return text[..(MaxTrayTooltipLength - 1)] + "…";
+        var limit = maxLength - 1;
+        if (limit <= 0)
+        {
+            return maxLength <= 0 ? string.Empty : "…";
+        }
+
+        var cut = 0;
+        var enumerator = StringInfo.GetTextElementEnumerator(text);
+        while (enumerator.MoveNext())
+        {
+            var element = enumerator.GetTextElement();
+            var nextEnd = enumerator.ElementIndex + element.Length;
+            if (nextEnd > limit)
+            {
+                break;
+            }
+
+            cut = nextEnd;
+        }
+
+        while (cut > 0 && text[cut - 1] is '\r' or '\n')
+        {
+            cut--;
+        }
+
+        if (cut > 0 && char.IsHighSurrogate(text[cut - 1]))
+        {
+            cut--;
+        }
+
+        return text[..cut] + "…";
     }
 
     public static (string Title, string Body) FormatNotificationText(MailIncreaseNotification notification, string? language = null)

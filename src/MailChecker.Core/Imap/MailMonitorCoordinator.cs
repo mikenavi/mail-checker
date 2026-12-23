@@ -19,13 +19,17 @@ public sealed record ConnectionTestResult(
 public sealed class MailMonitorCoordinator : IAsyncDisposable
 {
     private const int FailureThreshold = 3;
+    private const int IdleFallbackThreshold = 3;
     private static readonly TimeSpan MaxIdleCycle = TimeSpan.FromMinutes(9);
+    private static readonly TimeSpan MinHealthyIdleDuration = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan IdleFallbackCooldown = TimeSpan.FromMinutes(30);
 
     private readonly IImapClientFactory _clientFactory;
     private readonly ICredentialStore _credentialStore;
     private readonly UnreadNotificationEngine _engine;
     private readonly ReconnectBackoffPolicy _backoffPolicy;
     private readonly IAppLogger _logger;
+    private readonly SecretRedactor _redactor = new();
     private readonly TimeSpan _idleEventDebounce;
     private readonly Func<DateTimeOffset> _clock;
 
@@ -34,6 +38,7 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
 
     private int _pollIntervalSeconds = AppSettings.DefaultPollIntervalSeconds;
     private volatile string _language = AppLanguages.Default;
+    private long _stateVersion;
     private bool _disposed;
 
     public event EventHandler<AggregatedMailState>? StateChanged;
@@ -50,11 +55,11 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
     {
         _clientFactory = clientFactory ?? throw new ArgumentNullException(nameof(clientFactory));
         _credentialStore = credentialStore ?? throw new ArgumentNullException(nameof(credentialStore));
-        _engine = engine ?? new UnreadNotificationEngine();
+        _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _engine = engine ?? new UnreadNotificationEngine(_clock);
         _backoffPolicy = backoffPolicy ?? new ReconnectBackoffPolicy();
         _logger = logger ?? NullAppLogger.Instance;
         _idleEventDebounce = idleEventDebounce ?? TimeSpan.FromMilliseconds(350);
-        _clock = clock ?? (() => DateTimeOffset.UtcNow);
     }
 
     public AggregatedMailState CurrentState => _engine.GetSnapshot();
@@ -71,6 +76,8 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
 
         List<WorkerHandle> toStop = new();
         List<(WorkerHandle Handle, MailboxConfig Config)> toStart = new();
+        AggregatedMailState? stateToPublish = null;
+        long publishVersion = 0;
 
         lock (_sync)
         {
@@ -85,7 +92,8 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
                 normalized.Mailboxes,
                 normalized.SoundEnabled,
                 normalized.SystemNotificationsEnabled,
-                normalized.Language);
+                normalized.Language,
+                normalized.NotificationsPausedUntilUtc);
 
             var desiredById = normalized.Mailboxes.ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
 
@@ -112,7 +120,7 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
 
                 if (_workers.TryGetValue(config.Id, out var existing))
                 {
-                    var identityChanged = !string.Equals(existing.Signature.IdentityKey, newSignature.IdentityKey, StringComparison.OrdinalIgnoreCase);
+                    var identityChanged = !string.Equals(existing.Signature.IdentityKey, newSignature.IdentityKey, StringComparison.Ordinal);
                     if (!forceRestart && existing.Signature.Equals(newSignature))
                     {
                         continue;
@@ -131,6 +139,9 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
                 _workers[config.Id] = handle;
                 toStart.Add((handle, config.Clone()));
             }
+
+            stateToPublish = _engine.GetSnapshot();
+            publishVersion = Interlocked.Increment(ref _stateVersion);
         }
 
         foreach (var stopped in toStop)
@@ -153,10 +164,13 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
 
         foreach (var (handle, config) in toStart)
         {
-            handle.Start(RunMailboxLoopAsync(config, handle));
+            handle.Start(Task.Run(() => RunMailboxLoopAsync(config, handle), CancellationToken.None));
         }
 
-        PublishState(_engine.GetSnapshot());
+        if (stateToPublish is not null)
+        {
+            PublishState(stateToPublish, publishVersion);
+        }
     }
 
     /// <summary>
@@ -204,19 +218,28 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
         var resolvedLanguage = language is null ? _language : AppLanguages.Normalize(language);
 
         var password = passwordOverride;
-        if (string.IsNullOrEmpty(password) &&
-            !_credentialStore.TryGetPassword(config.Id, out password))
+        if (string.IsNullOrEmpty(password))
         {
-            return new ConnectionTestResult(
-                Success: false,
-                UnreadCount: null,
-                SupportsIdle: false,
-                Message: AppStrings.ConnectionTestPasswordRequired(resolvedLanguage));
+            var stored = await Task.Run(
+                () => _credentialStore.TryGetPassword(config.Id, out var pwd) ? pwd : null,
+                cancellationToken).ConfigureAwait(false);
+
+            if (string.IsNullOrEmpty(stored))
+            {
+                return new ConnectionTestResult(
+                    Success: false,
+                    UnreadCount: null,
+                    SupportsIdle: false,
+                    Message: AppStrings.ConnectionTestPasswordRequired(resolvedLanguage));
+            }
+
+            password = stored;
         }
 
         if (!string.IsNullOrEmpty(password))
         {
             _logger.RegisterSecret(password);
+            _redactor.RegisterSecret(password);
         }
 
         await using var client = _clientFactory.Create();
@@ -254,18 +277,27 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
     {
         var ct = handle.CancellationToken;
         var consecutiveFailures = 0;
+        var consecutiveIdleFailures = 0;
+        var lastFailureInIdle = false;
+        var idleFallbackUntil = DateTimeOffset.MinValue;
+        var idleWasDegraded = false;
         var nextQuietReconnect = DateTimeOffset.MinValue;
         var reconnecting = false;
 
         while (!ct.IsCancellationRequested)
         {
-            var iterationGen = handle.RefreshChannel.CurrentGeneration;
             IImapMailboxClient? client = null;
+            var inIdlePhase = false;
             try
             {
                 // Keep the retry or error state visible until a successful unread check.
                 if (!reconnecting && consecutiveFailures == 0)
-                    PublishState(_engine.MarkChecking(config.Id));
+                {
+                    if (!TryMarkChecking(handle))
+                    {
+                        break;
+                    }
+                }
 
                 if (!_credentialStore.TryGetPassword(config.Id, out var password) || string.IsNullOrEmpty(password))
                 {
@@ -275,57 +307,160 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
                 }
 
                 _logger.RegisterSecret(password);
+                _redactor.RegisterSecret(password);
 
                 client = _clientFactory.Create();
                 await client.ConnectAndAuthenticateAsync(config, password, ct).ConfigureAwait(false);
 
-                var useIdle = config.UseIdle && client.SupportsIdle;
+                var idleAllowed = config.UseIdle && client.SupportsIdle && _clock() >= idleFallbackUntil;
+                var checkGen = handle.RefreshChannel.CurrentGeneration;
                 var unread = await client.GetUnreadCountAsync(config.EffectiveFolderName, ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested)
                 {
                     break;
                 }
 
-                if (reconnecting || consecutiveFailures > 0)
+                if (reconnecting || (!lastFailureInIdle && consecutiveFailures > 0))
                 {
                     _logger.Info($"Mailbox [{config.Id}] IMAP check recovered.");
                     reconnecting = false;
                 }
-                consecutiveFailures = 0;
 
-                if (useIdle)
+                if (!lastFailureInIdle)
                 {
-                    RecordAndPublishSuccess(config.Id, unread, usingIdle: true);
-                    try
+                    consecutiveFailures = 0;
+                    consecutiveIdleFailures = 0;
+                }
+
+                if (idleAllowed)
+                {
+                    if (!TryRecordSuccess(handle, unread, usingIdle: true))
                     {
-                        await RunIdleSessionAsync(client, config, handle, iterationGen, ct).ConfigureAwait(false);
+                        break;
                     }
-                    catch (ImapCheckException ex) when (
-                        ex.ErrorCode is ImapErrorCode.IdleInterrupted or ImapErrorCode.ConnectionInterrupted
-                        && !ct.IsCancellationRequested && _clock() >= nextQuietReconnect)
+
+                    inIdlePhase = true;
+                    var idleOutcome = await RunIdleSessionAsync(
+                        client,
+                        config,
+                        handle,
+                        checkGen,
+                        onIdleCycleHealthy: () =>
+                        {
+                            consecutiveFailures = 0;
+                            consecutiveIdleFailures = 0;
+                            lastFailureInIdle = false;
+                            idleWasDegraded = false;
+                            reconnecting = false;
+                        },
+                        ct).ConfigureAwait(false);
+
+                    if (ct.IsCancellationRequested)
                     {
-                        // Reopen a dropped IDLE session once. Repeated drops and failed logins use normal backoff.
-                        reconnecting = true;
-                        PublishState(_engine.MarkReconnecting(config.Id));
-                        nextQuietReconnect = _clock().AddMinutes(1);
-                        _logger.Info($"Mailbox [{config.Id}] IDLE reconnect ({ex.GetBaseException().GetType().Name}).");
+                        break;
+                    }
+
+                    if (idleOutcome.Kind == IdleSessionOutcomeKind.DegradeToPolling)
+                    {
+                        idleFallbackUntil = _clock().Add(IdleFallbackCooldown);
+                        idleWasDegraded = true;
+                        consecutiveIdleFailures = 0;
+                        consecutiveFailures = 0;
+                        lastFailureInIdle = false;
+                        reconnecting = false;
+                        _logger.Warn($"Mailbox [{config.Id}] IMAP IDLE unavailable ({idleOutcome.Reason}); falling back to polling.");
+
+                        await SafeDisconnectAndDisposeAsync(client, ct).ConfigureAwait(false);
+                        client = null;
+
+                        if (!TryRecordIdleFallback(handle, idleOutcome.LatestUnread ?? unread, MailboxEventReasonCode.IdleCommandRejected))
+                        {
+                            break;
+                        }
+
+                        await WaitInterruptibleAsync(handle.RefreshChannel, idleOutcome.LastGeneration, GetPollWaitTime(), ct)
+                            .ConfigureAwait(false);
                         continue;
+                    }
+
+                    if (idleOutcome.Kind == IdleSessionOutcomeKind.IdleError && idleOutcome.Error is { } idleEx)
+                    {
+                        if (idleOutcome.IdleElapsed >= MinHealthyIdleDuration)
+                        {
+                            consecutiveIdleFailures = 0;
+                            consecutiveFailures = 0;
+                        }
+
+                        if (idleOutcome.FromIdleEntry)
+                        {
+                            consecutiveIdleFailures++;
+
+                            // Repeated immediate EXAMINE/IDLE failures despite working STATUS:
+                            // degrade to polling instead of repeating login + STATUS + failed IDLE.
+                            if (idleWasDegraded || consecutiveIdleFailures >= IdleFallbackThreshold)
+                            {
+                                idleFallbackUntil = _clock().Add(IdleFallbackCooldown);
+                                idleWasDegraded = true;
+                                consecutiveIdleFailures = 0;
+                                consecutiveFailures = 0;
+                                lastFailureInIdle = false;
+                                reconnecting = false;
+                                _logger.Warn($"Mailbox [{config.Id}] IMAP IDLE failed repeatedly; falling back to polling.");
+
+                                await SafeDisconnectAndDisposeAsync(client, ct).ConfigureAwait(false);
+                                client = null;
+
+                                if (!TryRecordIdleFallback(handle, idleOutcome.LatestUnread ?? unread, MailboxEventReasonCode.IdleRepeatedDrops))
+                                {
+                                    break;
+                                }
+
+                                await WaitInterruptibleAsync(handle.RefreshChannel, idleOutcome.LastGeneration, GetPollWaitTime(), ct)
+                                    .ConfigureAwait(false);
+                                continue;
+                            }
+                        }
+
+                        if (_clock() >= nextQuietReconnect)
+                        {
+                            // Reopen a dropped IDLE session once. Repeated drops and failed logins use normal backoff.
+                            reconnecting = true;
+                            lastFailureInIdle = true;
+                            if (!TryMarkReconnecting(
+                                handle,
+                                idleEx.ErrorCode ?? ImapErrorCode.IdleInterrupted,
+                                idleEx.ErrorArgument,
+                                idleEx.ErrorCode is null ? idleEx.Message : null,
+                                MailboxEventOutcomeCode.ReopeningIdle))
+                            {
+                                break;
+                            }
+
+                            nextQuietReconnect = _clock().AddMinutes(1);
+                            _logger.Info($"Mailbox [{config.Id}] IDLE reconnect ({idleEx.GetBaseException().GetType().Name}).");
+                            continue;
+                        }
+
+                        throw idleEx;
                     }
                 }
                 else
                 {
-                    await client.DisconnectAsync(ct).ConfigureAwait(false);
-                    await client.DisposeAsync().ConfigureAwait(false);
+                    consecutiveFailures = 0;
+                    consecutiveIdleFailures = 0;
+                    lastFailureInIdle = false;
+                    reconnecting = false;
+
+                    await SafeDisconnectAndDisposeAsync(client, ct).ConfigureAwait(false);
                     client = null;
 
-                    RecordAndPublishSuccess(config.Id, unread, usingIdle: false);
+                    if (!TryRecordSuccess(handle, unread, usingIdle: false))
+                    {
+                        break;
+                    }
 
-                    var waitTime = TimeSpan.FromSeconds(Math.Clamp(
-                        Volatile.Read(ref _pollIntervalSeconds),
-                        AppSettings.MinPollIntervalSeconds,
-                        AppSettings.MaxPollIntervalSeconds));
-
-                    await WaitInterruptibleAsync(handle.RefreshChannel, iterationGen, waitTime, ct).ConfigureAwait(false);
+                    await WaitInterruptibleAsync(handle.RefreshChannel, checkGen, GetPollWaitTime(), ct)
+                        .ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -338,33 +473,50 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
+                var backoffGen = handle.RefreshChannel.CurrentGeneration;
+                lastFailureInIdle = inIdlePhase;
                 consecutiveFailures++;
                 var failure = ex is SecretStoreException
                     ? new ImapCheckException(ex.Message, isAuthError: true)
                     : ex as ImapCheckException;
                 var auth = failure?.IsAuthError == true;
                 if (failure is null)
+                {
                     _logger.Error($"Mailbox [{config.Id}] unexpected error (attempt {consecutiveFailures})", ex);
+                }
                 else
+                {
                     _logger.Warn($"Mailbox [{config.Id}] check failed (attempt {consecutiveFailures}): {failure.Message}");
+                }
 
+                bool published;
                 if (!auth && consecutiveFailures < FailureThreshold)
                 {
-                    PublishState(_engine.MarkReconnecting(config.Id));
+                    published = TryMarkReconnecting(
+                        handle,
+                        failure is { ErrorCode: null } ? null : (failure?.ErrorCode ?? ImapErrorCode.TemporaryCheckError),
+                        failure?.ErrorArgument,
+                        failure is { ErrorCode: null } ? failure.Message : null,
+                        MailboxEventOutcomeCode.RetryingInBackground);
                 }
                 else if (failure is { ErrorCode: null })
                 {
-                    PublishState(_engine.RecordError(config.Id, failure.Message, auth, _clock()));
+                    published = TryRecordError(handle, failure.Message, auth);
                 }
                 else
                 {
-                    PublishState(_engine.RecordError(config.Id,
+                    published = TryRecordError(handle,
                         failure?.ErrorCode ?? ImapErrorCode.TemporaryCheckError,
-                        failure?.ErrorArgument, auth, _clock()));
+                        failure?.ErrorArgument, auth);
+                }
+
+                if (!published)
+                {
+                    break;
                 }
 
                 var delay = _backoffPolicy.GetDelay(consecutiveFailures, auth);
-                await WaitInterruptibleAsync(handle.RefreshChannel, iterationGen, delay, ct).ConfigureAwait(false);
+                await WaitInterruptibleAsync(handle.RefreshChannel, backoffGen, delay, ct).ConfigureAwait(false);
             }
             finally
             {
@@ -383,14 +535,51 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
         }
     }
 
-    private async Task RunIdleSessionAsync(
+    private TimeSpan GetPollWaitTime() =>
+        TimeSpan.FromSeconds(Math.Clamp(
+            Volatile.Read(ref _pollIntervalSeconds),
+            AppSettings.MinPollIntervalSeconds,
+            AppSettings.MaxPollIntervalSeconds));
+
+    private static async Task SafeDisconnectAndDisposeAsync(IImapMailboxClient client, CancellationToken ct)
+    {
+        try
+        {
+            await client.DisconnectAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            // Ignore disconnect errors when switching to polling or ending a poll check.
+        }
+        finally
+        {
+            try
+            {
+                await client.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // ignore cleanup error
+            }
+        }
+    }
+
+    private async Task<IdleSessionOutcome> RunIdleSessionAsync(
         IImapMailboxClient client,
         MailboxConfig config,
         WorkerHandle handle,
         long observedGeneration,
+        Action onIdleCycleHealthy,
         CancellationToken ct)
     {
         var currentGen = observedGeneration;
+        var completedAnyCycle = false;
+        int? latestUnread = null;
+
         while (!ct.IsCancellationRequested && client.IsConnected)
         {
             var pollSec = Math.Clamp(
@@ -404,14 +593,40 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
                 idleDuration = MaxIdleCycle;
             }
 
+            var idleStartedAt = _clock();
             IdleWakeReason wakeReason;
-            using (var lease = handle.RefreshChannel.CreateWaitLease(currentGen))
+            try
             {
+                using var lease = handle.RefreshChannel.CreateWaitLease(currentGen);
                 wakeReason = await client.IdleUntilChangedAsync(
                     config.EffectiveFolderName,
                     idleDuration,
                     lease.Token,
                     ct).ConfigureAwait(false);
+            }
+            catch (ImapCheckException ex) when (ex.ErrorCode == ImapErrorCode.CommandRejected && !ct.IsCancellationRequested)
+            {
+                return new IdleSessionOutcome(
+                    IdleSessionOutcomeKind.DegradeToPolling,
+                    Error: ex,
+                    Reason: ex.GetBaseException().GetType().Name,
+                    IdleElapsed: _clock() - idleStartedAt,
+                    FromIdleEntry: !completedAnyCycle,
+                    LatestUnread: latestUnread,
+                    LastGeneration: handle.RefreshChannel.CurrentGeneration);
+            }
+            catch (ImapCheckException ex) when (
+                ex.ErrorCode is ImapErrorCode.IdleInterrupted or ImapErrorCode.ConnectionInterrupted &&
+                !ct.IsCancellationRequested)
+            {
+                return new IdleSessionOutcome(
+                    IdleSessionOutcomeKind.IdleError,
+                    Error: ex,
+                    Reason: ex.GetBaseException().GetType().Name,
+                    IdleElapsed: _clock() - idleStartedAt,
+                    FromIdleEntry: !completedAnyCycle,
+                    LatestUnread: latestUnread,
+                    LastGeneration: handle.RefreshChannel.CurrentGeneration);
             }
 
             currentGen = handle.RefreshChannel.CurrentGeneration;
@@ -422,17 +637,54 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
             }
             else if (wakeReason == IdleWakeReason.ManualRefresh)
             {
-                PublishState(_engine.MarkChecking(config.Id));
+                if (!TryMarkChecking(handle))
+                {
+                    break;
+                }
             }
 
-            var unread = await client.GetUnreadCountAsync(config.EffectiveFolderName, ct).ConfigureAwait(false);
+            int unread;
+            try
+            {
+                unread = await client.GetUnreadCountAsync(config.EffectiveFolderName, ct).ConfigureAwait(false);
+            }
+            catch (ImapCheckException ex) when (
+                ex.ErrorCode is ImapErrorCode.IdleInterrupted or ImapErrorCode.ConnectionInterrupted &&
+                !ct.IsCancellationRequested)
+            {
+                return new IdleSessionOutcome(
+                    IdleSessionOutcomeKind.IdleError,
+                    Error: ex,
+                    Reason: ex.GetBaseException().GetType().Name,
+                    IdleElapsed: _clock() - idleStartedAt,
+                    FromIdleEntry: false,
+                    LatestUnread: latestUnread,
+                    LastGeneration: handle.RefreshChannel.CurrentGeneration);
+            }
+
             if (ct.IsCancellationRequested)
             {
                 break;
             }
 
-            RecordAndPublishSuccess(config.Id, unread, usingIdle: true);
+            completedAnyCycle = true;
+            latestUnread = unread;
+            onIdleCycleHealthy();
+
+            if (!TryRecordSuccess(handle, unread, usingIdle: true))
+            {
+                break;
+            }
         }
+
+        return new IdleSessionOutcome(
+            IdleSessionOutcomeKind.Ended,
+            Error: null,
+            Reason: null,
+            IdleElapsed: TimeSpan.Zero,
+            FromIdleEntry: false,
+            LatestUnread: latestUnread,
+            LastGeneration: currentGen);
     }
 
     private static async Task WaitInterruptibleAsync(
@@ -458,10 +710,79 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
         }
     }
 
-    private void RecordAndPublishSuccess(string mailboxId, int unreadCount, bool usingIdle)
+    private bool IsActiveWorkerUnsafe(WorkerHandle handle) =>
+        !_disposed &&
+        !handle.CancellationToken.IsCancellationRequested &&
+        _workers.TryGetValue(handle.MailboxId, out var active) &&
+        ReferenceEquals(active, handle);
+
+    private bool TryMarkChecking(WorkerHandle handle)
     {
-        var (state, notification) = _engine.RecordSuccess(mailboxId, unreadCount, usingIdle, _clock());
-        PublishState(state);
+        AggregatedMailState state;
+        long version;
+        lock (_sync)
+        {
+            if (!IsActiveWorkerUnsafe(handle))
+            {
+                return false;
+            }
+
+            state = _engine.MarkChecking(handle.MailboxId);
+            version = Interlocked.Increment(ref _stateVersion);
+        }
+
+        PublishState(state, version);
+        return true;
+    }
+
+    private bool TryMarkReconnecting(
+        WorkerHandle handle,
+        ImapErrorCode? errorCode,
+        string? errorArgument,
+        string? customReason,
+        MailboxEventOutcomeCode outcomeCode)
+    {
+        AggregatedMailState state;
+        long version;
+        var safeReason = customReason is null ? null : _redactor.Redact(customReason);
+        lock (_sync)
+        {
+            if (!IsActiveWorkerUnsafe(handle))
+            {
+                return false;
+            }
+
+            state = _engine.MarkReconnecting(
+                handle.MailboxId,
+                _clock(),
+                errorCode,
+                errorArgument,
+                safeReason,
+                outcomeCode);
+            version = Interlocked.Increment(ref _stateVersion);
+        }
+
+        PublishState(state, version);
+        return true;
+    }
+
+    private bool TryRecordIdleFallback(WorkerHandle handle, int unreadCount, MailboxEventReasonCode reasonCode)
+    {
+        AggregatedMailState state;
+        MailIncreaseNotification? notification;
+        long version;
+        lock (_sync)
+        {
+            if (!IsActiveWorkerUnsafe(handle))
+            {
+                return false;
+            }
+
+            (state, notification) = _engine.RecordIdleFallback(handle.MailboxId, unreadCount, _clock(), reasonCode);
+            version = Interlocked.Increment(ref _stateVersion);
+        }
+
+        PublishState(state, version);
 
         if (notification is not null)
         {
@@ -474,10 +795,89 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
                 _logger.Error("Ошибка в обработчике события нового письма.", ex);
             }
         }
+
+        return true;
     }
 
-    private void PublishState(AggregatedMailState state)
+    private bool TryRecordError(WorkerHandle handle, string errorMessage, bool isAuthError)
     {
+        AggregatedMailState state;
+        long version;
+        var safeMessage = _redactor.Redact(errorMessage);
+        lock (_sync)
+        {
+            if (!IsActiveWorkerUnsafe(handle))
+            {
+                return false;
+            }
+
+            state = _engine.RecordError(handle.MailboxId, safeMessage, isAuthError, _clock());
+            version = Interlocked.Increment(ref _stateVersion);
+        }
+
+        PublishState(state, version);
+        return true;
+    }
+
+    private bool TryRecordError(WorkerHandle handle, ImapErrorCode errorCode, string? errorArgument, bool isAuthError)
+    {
+        AggregatedMailState state;
+        long version;
+        lock (_sync)
+        {
+            if (!IsActiveWorkerUnsafe(handle))
+            {
+                return false;
+            }
+
+            state = _engine.RecordError(handle.MailboxId, errorCode, errorArgument, isAuthError, _clock());
+            version = Interlocked.Increment(ref _stateVersion);
+        }
+
+        PublishState(state, version);
+        return true;
+    }
+
+    private bool TryRecordSuccess(WorkerHandle handle, int unreadCount, bool usingIdle)
+    {
+        AggregatedMailState state;
+        MailIncreaseNotification? notification;
+        long version;
+        lock (_sync)
+        {
+            if (!IsActiveWorkerUnsafe(handle))
+            {
+                return false;
+            }
+
+            (state, notification) = _engine.RecordSuccess(handle.MailboxId, unreadCount, usingIdle, _clock());
+            version = Interlocked.Increment(ref _stateVersion);
+        }
+
+        PublishState(state, version);
+
+        if (notification is not null)
+        {
+            try
+            {
+                MailIncreased?.Invoke(this, notification);
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("Ошибка в обработчике события нового письма.", ex);
+            }
+        }
+
+        return true;
+    }
+
+    private void PublishState(AggregatedMailState state, long version)
+    {
+        if (Volatile.Read(ref _stateVersion) != version)
+        {
+            return;
+        }
+
         try
         {
             StateChanged?.Invoke(this, state);
@@ -499,6 +899,7 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
             }
 
             _disposed = true;
+            Interlocked.Increment(ref _stateVersion);
             handles = _workers.Values.ToList();
             _workers.Clear();
         }
@@ -532,6 +933,22 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
         }
     }
 
+    private enum IdleSessionOutcomeKind
+    {
+        Ended = 0,
+        IdleError = 1,
+        DegradeToPolling = 2
+    }
+
+    private readonly record struct IdleSessionOutcome(
+        IdleSessionOutcomeKind Kind,
+        ImapCheckException? Error,
+        string? Reason,
+        TimeSpan IdleElapsed,
+        bool FromIdleEntry,
+        int? LatestUnread,
+        long LastGeneration);
+
     private sealed record ConnectionSignature(
         string Host,
         int Port,
@@ -546,8 +963,8 @@ public sealed class MailMonitorCoordinator : IAsyncDisposable
             config.ImapHost.Trim().ToLowerInvariant(),
             config.ImapPort,
             config.SecurityMode,
-            config.Username.Trim().ToLowerInvariant(),
-            config.EffectiveFolderName,
+            config.Username.Trim(),
+            MailboxConfig.NormalizeFolderIdentity(config.EffectiveFolderName),
             config.UseIdle);
     }
 

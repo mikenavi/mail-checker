@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   BellOff,
+  History,
   MoreVertical,
   Plus,
   RefreshCw,
@@ -41,6 +42,7 @@ interface MailboxListProps {
   isAnyChecking: boolean;
   isBusy?: boolean;
   onConfigureMailbox: (mailboxId: string) => void;
+  onViewHistory: (mailboxId: string) => void;
   onStartCreate: () => void;
   onRefreshAll: () => void;
   onRefreshMailbox: (mailboxId: string) => void;
@@ -92,6 +94,7 @@ export function MailboxList({
   isAnyChecking,
   isBusy = false,
   onConfigureMailbox,
+  onViewHistory,
   onStartCreate,
   onRefreshAll,
   onRefreshMailbox,
@@ -478,13 +481,25 @@ export function MailboxList({
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" sideOffset={4}>
                           <DropdownMenuItem
-                            disabled={isBusy || isEditing}
+                            disabled={isBusy}
                             onSelect={() =>
                               onConfigureMailbox(entry.config.id)
                             }
                           >
                             <SlidersHorizontal />
                             {t.mailboxList.menuConfigure}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={isBusy}
+                            onSelect={() => onViewHistory(entry.config.id)}
+                          >
+                            <History />
+                            <span>{t.mailboxList.menuHistory}</span>
+                            {(snapshot?.recentEvents?.length ?? 0) > 0 && (
+                              <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+                                {snapshot?.recentEvents?.length}
+                              </span>
+                            )}
                           </DropdownMenuItem>
                           <DropdownMenuItem
                             disabled={!entry.config.enabled}

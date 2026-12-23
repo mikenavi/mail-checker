@@ -1,0 +1,160 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-linux:
+    name: Build and Test (Linux x64)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/MailChecker.Web/package-lock.json
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Validate project version consistency
+        run: |
+          set -euo pipefail
+          node - <<'NODE'
+          const fs = require("node:fs");
+
+          const propsXml = fs.readFileSync("Directory.Build.props", "utf8");
+          const verMatch = propsXml.match(/<Version>([^<]+)<\/Version>/);
+          const infoMatch = propsXml.match(/<InformationalVersion>([^<]+)<\/InformationalVersion>/);
+          if (!verMatch || !infoMatch) {
+            throw new Error("Directory.Build.props must define <Version> and <InformationalVersion>.");
+          }
+
+          const projectVersion = verMatch[1].trim();
+          const infoVersion = infoMatch[1].trim();
+          const webPkg = JSON.parse(fs.readFileSync("src/MailChecker.Web/package.json", "utf8"));
+          const webVersion = String(webPkg.version || "").trim();
+
+          if (projectVersion !== infoVersion) {
+            throw new Error(`Directory.Build.props mismatch: Version='${projectVersion}', InformationalVersion='${infoVersion}'.`);
+          }
+          if (projectVersion !== webVersion) {
+            throw new Error(`Version mismatch: Directory.Build.props='${projectVersion}', package.json='${webVersion}'.`);
+          }
+          console.log(`Version metadata OK: ${projectVersion}`);
+          NODE
+
+      - name: Check shell script syntax
+        run: |
+          set -euo pipefail
+          bash -n scripts/linux-build.sh
+          bash -n scripts/linux-package.sh
+
+      - name: Install, typecheck, and build Web frontend
+        run: |
+          set -euo pipefail
+          pushd src/MailChecker.Web >/dev/null
+          npm ci
+          npm run typecheck
+          npm run build
+          popd >/dev/null
+          test -f src/MailChecker.Web/dist/index.html
+          test -f src/MailChecker.Web/obj/bundled-npm-packages.json
+
+      - name: Build solution and run tests
+        run: |
+          set -euo pipefail
+          dotnet build MailChecker.sln -c Release
+          dotnet test MailChecker.sln -c Release --no-build --verbosity normal
+
+      - name: Headless Linux --exit smoke check
+        run: |
+          set -euo pipefail
+          runtime="$(mktemp -d /tmp/mailchecker.XXXXXXXX)"
+          trap 'rm -rf "${runtime}"' EXIT
+          XDG_RUNTIME_DIR="${runtime}" timeout 15s src/MailChecker.Linux/bin/Release/net10.0/mailchecker --exit
+
+  check-windows:
+    name: Build and Test (Windows x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/MailChecker.Web/package-lock.json
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install, typecheck, and build Web frontend
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          Push-Location 'src/MailChecker.Web'
+          try {
+            npm ci
+            if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+
+            npm run typecheck
+            if ($LASTEXITCODE -ne 0) { throw "npm run typecheck failed with exit code $LASTEXITCODE" }
+
+            npm run build
+            if ($LASTEXITCODE -ne 0) { throw "npm run build failed with exit code $LASTEXITCODE" }
+          }
+          finally {
+            Pop-Location
+          }
+
+          if (-not (Test-Path -LiteralPath 'src/MailChecker.Web/dist/index.html' -PathType Leaf)) {
+            throw 'Expected built frontend file src/MailChecker.Web/dist/index.html was not produced.'
+          }
+          if (-not (Test-Path -LiteralPath 'src/MailChecker.Web/obj/bundled-npm-packages.json' -PathType Leaf)) {
+            throw 'Expected Vite bundle manifest src/MailChecker.Web/obj/bundled-npm-packages.json was not produced.'
+          }
+
+      - name: Build solution and run tests
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          dotnet build MailChecker.sln -c Release
+          if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
+
+          dotnet test MailChecker.sln -c Release --no-build --verbosity normal
+          if ($LASTEXITCODE -ne 0) { throw "dotnet test failed with exit code $LASTEXITCODE" }

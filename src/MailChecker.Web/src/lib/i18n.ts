@@ -67,6 +67,8 @@ export interface Translations {
     backToOverviewTooltip: string;
     quitApp: string;
     quitAppTooltip: string;
+    pausedUntil: (until: string) => string;
+    resumeAlertsTooltip: string;
   };
   trayFallback: {
     banner: string;
@@ -99,6 +101,7 @@ export interface Translations {
     openMailMissingUrlTooltip: string;
     actionsAriaLabel: (name: string) => string;
     menuConfigure: string;
+    menuHistory: string;
     menuCheckNow: string;
     menuMoveUp: string;
     menuMoveDown: string;
@@ -119,6 +122,7 @@ export interface Translations {
     staleUnreadTooltip: string;
     errorsHeading: string;
     configure: string;
+    history: string;
     unknownError: string;
     allReadTitle: string;
     allReadDescription: string;
@@ -135,6 +139,8 @@ export interface Translations {
   editor: {
     newMailboxHeading: string;
     fallbackHeading: string;
+    tabSettings: string;
+    tabHistory: string;
     statusDisabled: string;
     statusPending: string;
     statusChecking: string;
@@ -179,6 +185,18 @@ export interface Translations {
     cancel: string;
     save: string;
   };
+  history: {
+    sessionCaption: string;
+    eventsCount: (count: number) => string;
+    emptyTitle: string;
+    emptyDescription: string;
+    checkNow: string;
+    kinds: {
+      error: string;
+      reconnect: string;
+      recovered: string;
+    };
+  };
   passwordHints: {
     credentialsChanged: string;
     stored: string;
@@ -189,11 +207,61 @@ export interface Translations {
     custom: string;
   };
   globalSettings: {
+    title: string;
+    back: string;
+    appearance: string;
+    checking: string;
+    startup: string;
+    backup: string;
+    exportFile: string;
+    importFile: string;
+    backupHint: string;
+    exported: string;
+    imported: string;
+    cleanupWarning: string;
+    replaceTitle: string;
+    incoming: string;
+    removed: string;
+    missing: string;
+    autoStart: string;
+    on: string;
+    off: string;
+    replace: string;
+    cancel: string;
+    draftHint: string;
+    traySize: string;
+    sizes: { small: string; medium: string; large: string };
     pollLabel: string;
     pollSeconds: (seconds: number) => string;
     pollMinutes: (minutes: number) => string;
     sound: string;
     notifications: string;
+    pauseAlerts: string;
+    pauseHint: string;
+    pauseOneHour: string;
+    pauseUntilMorning: string;
+    pausedUntilStatus: (until: string) => string;
+    resumeNow: string;
+    testNotificationLabel: string;
+    testNotificationHint: string;
+    testNotificationButton: string;
+    testNotificationSending: string;
+    testNotificationSent: string;
+    testNotificationSentWhileMuted: string;
+    updatesHeading: string;
+    currentVersionLabel: string;
+    latestStableLabel: string;
+    checkForUpdates: string;
+    checkingUpdates: string;
+    openRelease: string;
+    updatesHint: string;
+    updateUpToDate: (version: string) => string;
+    updateAvailable: (version: string) => string;
+    updateNoStable: string;
+    updateRateLimited: string;
+    updateTimeout: string;
+    updateNetworkError: string;
+    updateInvalidResponse: string;
     launchOnStartup: string;
     theme: string;
     skins: { black: string; white: string; dark: string };
@@ -230,6 +298,7 @@ export interface Translations {
   bridge: {
     previewImapOnlyDesktop: string;
     previewBrowserOnlyDesktop: string;
+    previewOnlyDesktop: string;
     noHostConnection: string;
     requestTimeout: string;
   };
@@ -266,6 +335,8 @@ const EN_TRANSLATIONS: Translations = {
     backToOverviewTooltip: "Return to mail overview (Esc)",
     quitApp: "Quit",
     quitAppTooltip: "Exit Mail Checker completely (Ctrl+Q)",
+    pausedUntil: (until) => `Paused until ${until}`,
+    resumeAlertsTooltip: "Click to resume sound and system notifications now",
   },
   trayFallback: {
     banner:
@@ -301,6 +372,7 @@ const EN_TRANSLATIONS: Translations = {
     openMailMissingUrlTooltip: "Webmail URL is not set",
     actionsAriaLabel: (name) => `Actions for ${name}`,
     menuConfigure: "Settings",
+    menuHistory: "History",
     menuCheckNow: "Check mailbox",
     menuMoveUp: "Move up",
     menuMoveDown: "Move down",
@@ -323,6 +395,7 @@ const EN_TRANSLATIONS: Translations = {
       "Last check failed; showing the previous unread count",
     errorsHeading: "Needs attention",
     configure: "Configure",
+    history: "History",
     unknownError: "Connection check failed.",
     allReadTitle: "All caught up",
     allReadDescription: "No unread mail across your active mailboxes.",
@@ -342,6 +415,8 @@ const EN_TRANSLATIONS: Translations = {
   editor: {
     newMailboxHeading: "New mailbox",
     fallbackHeading: "Mailbox settings",
+    tabSettings: "Settings",
+    tabHistory: "History",
     statusDisabled: "Disabled",
     statusPending: "Pending",
     statusChecking: "Checking…",
@@ -389,6 +464,19 @@ const EN_TRANSLATIONS: Translations = {
     cancel: "Cancel",
     save: "Save",
   },
+  history: {
+    sessionCaption: "Current session only · kept in memory (up to 25 events)",
+    eventsCount: (count) => (count === 1 ? "1 event" : `${count} events`),
+    emptyTitle: "No connection events yet",
+    emptyDescription:
+      "Errors, reconnects, transient IDLE interruptions, and recoveries for this mailbox will appear here.",
+    checkNow: "Check mailbox",
+    kinds: {
+      error: "Error",
+      reconnect: "Reconnect",
+      recovered: "Recovered",
+    },
+  },
   passwordHints: {
     credentialsChanged:
       "Username or server changed — re-enter the app password for this connection.",
@@ -405,11 +493,69 @@ const EN_TRANSLATIONS: Translations = {
       "IMAP app password without OAuth. Stored locally in Windows Credential Manager.",
   },
   globalSettings: {
-    pollLabel: "Poll",
+    title: "Settings",
+    back: "Back",
+    appearance: "Appearance and language",
+    checking: "Mail checks and alerts",
+    startup: "Startup and closing",
+    backup: "Settings backup",
+    exportFile: "Export",
+    importFile: "Import",
+    backupHint: "Includes mailboxes, their order and app settings. Passwords stay on this device.",
+    exported: "Backup saved.",
+    imported: "Settings imported.",
+    cleanupWarning: "Settings imported. Some old passwords could not be removed from the system store.",
+    replaceTitle: "Replace all mailboxes and settings?",
+    incoming: "Mailboxes in backup",
+    removed: "Current mailboxes and saved passwords to remove",
+    missing: "Disabled until you enter a password",
+    autoStart: "Start at login",
+    on: "On",
+    off: "Off",
+    replace: "Replace all",
+    cancel: "Cancel",
+    draftHint: "Save or discard the mailbox draft before importing.",
+    traySize: "Tray menu size",
+    sizes: { small: "Small", medium: "Medium", large: "Large" },
+    pollLabel: "Check interval",
     pollSeconds: (seconds) => `${seconds} sec`,
     pollMinutes: (minutes) => `${minutes} min`,
     sound: "Sound",
     notifications: "Notifications",
+    pauseAlerts: "Temporary pause",
+    pauseHint:
+      "Pauses sound and system notifications while keeping your settings intact. Mail checks and unread counters keep running.",
+    pauseOneHour: "1 hour",
+    pauseUntilMorning: "Until 08:00",
+    pausedUntilStatus: (until) => `Alerts paused until ${until}`,
+    resumeNow: "Resume now",
+    testNotificationLabel: "Test notification",
+    testNotificationHint:
+      "Send a test system notification with sound now without changing settings or unread counts.",
+    testNotificationButton: "Send test",
+    testNotificationSending: "Sending…",
+    testNotificationSent: "Test notification sent.",
+    testNotificationSentWhileMuted:
+      "Test notification sent. New-mail alerts are currently muted or paused.",
+    updatesHeading: "Updates",
+    currentVersionLabel: "Current version",
+    latestStableLabel: "Latest stable",
+    checkForUpdates: "Check for updates",
+    checkingUpdates: "Checking…",
+    openRelease: "Open release",
+    updatesHint:
+      "Manually checks public GitHub Releases (mikenavi/mail-checker). Sends no mailbox data and never installs automatically.",
+    updateUpToDate: (version) =>
+      `You are on the latest stable version (v${version}).`,
+    updateAvailable: (version) =>
+      `Version v${version} is available on GitHub Releases.`,
+    updateNoStable: "No stable release was found on GitHub.",
+    updateRateLimited: "GitHub API rate limit reached. Try again later.",
+    updateTimeout: "Update check timed out. Check your connection and try again.",
+    updateNetworkError:
+      "Could not reach GitHub Releases. Check your internet connection.",
+    updateInvalidResponse:
+      "Received an unexpected or untrusted response from GitHub Releases.",
     launchOnStartup: "Start with Windows",
     theme: "Theme",
     skins: { black: "Black", white: "White", dark: "Dark" },
@@ -450,6 +596,7 @@ const EN_TRANSLATIONS: Translations = {
       "IMAP connection test is available in the Windows desktop app (WebView2).",
     previewBrowserOnlyDesktop:
       "Opening the system browser is available in the desktop app.",
+    previewOnlyDesktop: "This action is available in the desktop app.",
     noHostConnection: "No connection to the application host.",
     requestTimeout: "Timed out waiting for a response from the application.",
   },
@@ -497,6 +644,8 @@ const RU_TRANSLATIONS: Translations = {
     backToOverviewTooltip: "Вернуться к обзору почты (Esc)",
     quitApp: "Выход",
     quitAppTooltip: "Полностью завершить работу приложения (Ctrl+Q)",
+    pausedUntil: (until) => `Пауза до ${until}`,
+    resumeAlertsTooltip: "Нажмите, чтобы сразу возобновить звук и уведомления",
   },
   trayFallback: {
     banner:
@@ -532,6 +681,7 @@ const RU_TRANSLATIONS: Translations = {
     openMailMissingUrlTooltip: "Ссылка веб-почты не указана",
     actionsAriaLabel: (name) => `Действия для «${name}»`,
     menuConfigure: "Настройки",
+    menuHistory: "История",
     menuCheckNow: "Проверить ящик",
     menuMoveUp: "Переместить выше",
     menuMoveDown: "Переместить ниже",
@@ -554,6 +704,7 @@ const RU_TRANSLATIONS: Translations = {
       "Последняя проверка завершилась ошибкой; показано предыдущее значение",
     errorsHeading: "Требуют внимания",
     configure: "Настроить",
+    history: "История",
     unknownError: "Не удалось проверить подключение.",
     allReadTitle: "Все письма прочитаны",
     allReadDescription: "В активных ящиках нет непрочитанных писем.",
@@ -574,6 +725,8 @@ const RU_TRANSLATIONS: Translations = {
   editor: {
     newMailboxHeading: "Новый почтовый ящик",
     fallbackHeading: "Настройка ящика",
+    tabSettings: "Настройки",
+    tabHistory: "История",
     statusDisabled: "Отключён",
     statusPending: "Ожидание",
     statusChecking: "Проверка…",
@@ -621,6 +774,20 @@ const RU_TRANSLATIONS: Translations = {
     cancel: "Отмена",
     save: "Сохранить",
   },
+  history: {
+    sessionCaption: "Только текущая сессия · хранится в памяти (до 25 событий)",
+    eventsCount: (count) =>
+      `${count} ${pluralizeRu(count, "событие", "события", "событий")}`,
+    emptyTitle: "Событий пока нет",
+    emptyDescription:
+      "Здесь появятся ошибки, переподключения, кратковременные сбои IDLE и восстановления этого ящика.",
+    checkNow: "Проверить ящик",
+    kinds: {
+      error: "Ошибка",
+      reconnect: "Переподключение",
+      recovered: "Восстановлено",
+    },
+  },
   passwordHints: {
     credentialsChanged:
       "Логин или сервер изменён — введите пароль приложения заново для этого подключения.",
@@ -637,11 +804,70 @@ const RU_TRANSLATIONS: Translations = {
       "Пароль приложения IMAP без OAuth. Хранится локально в Windows Credential Manager.",
   },
   globalSettings: {
-    pollLabel: "Опрос",
+    title: "Настройки",
+    back: "Назад",
+    appearance: "Оформление и язык",
+    checking: "Проверка почты и оповещения",
+    startup: "Запуск и закрытие",
+    backup: "Резервная копия",
+    exportFile: "Экспорт",
+    importFile: "Импорт",
+    backupHint: "В копию входят ящики, их порядок и настройки приложения. Пароли остаются на устройстве.",
+    exported: "Копия сохранена.",
+    imported: "Настройки импортированы.",
+    cleanupWarning: "Настройки импортированы. Не удалось удалить часть старых паролей из системного хранилища.",
+    replaceTitle: "Заменить все ящики и настройки?",
+    incoming: "Ящиков в копии",
+    removed: "Текущих ящиков к удалению вместе с паролями",
+    missing: "Будут отключены до ввода пароля",
+    autoStart: "Автозапуск",
+    on: "Вкл.",
+    off: "Выкл.",
+    replace: "Заменить всё",
+    cancel: "Отмена",
+    draftHint: "Перед импортом сохраните или отмените изменения ящика.",
+    traySize: "Размер меню в трее",
+    sizes: { small: "Маленький", medium: "Средний", large: "Большой" },
+    pollLabel: "Интервал проверки",
     pollSeconds: (seconds) => `${seconds} сек`,
     pollMinutes: (minutes) => `${minutes} мин`,
     sound: "Звук",
     notifications: "Уведомления",
+    pauseAlerts: "Временная пауза",
+    pauseHint:
+      "Приостанавливает звук и системные уведомления без изменения ваших настроек. Проверка почты и счётчики продолжают работать.",
+    pauseOneHour: "1 час",
+    pauseUntilMorning: "До 08:00",
+    pausedUntilStatus: (until) => `Уведомления на паузе до ${until}`,
+    resumeNow: "Возобновить",
+    testNotificationLabel: "Тестовое уведомление",
+    testNotificationHint:
+      "Отправить тестовое системное уведомление со звуком сейчас. Не меняет настройки и счётчики.",
+    testNotificationButton: "Отправить тест",
+    testNotificationSending: "Отправка…",
+    testNotificationSent: "Тестовое уведомление отправлено.",
+    testNotificationSentWhileMuted:
+      "Тестовое уведомление отправлено. Для новых писем оповещения сейчас отключены или на паузе.",
+    updatesHeading: "Обновления",
+    currentVersionLabel: "Текущая версия",
+    latestStableLabel: "Последняя стабильная",
+    checkForUpdates: "Проверить обновления",
+    checkingUpdates: "Проверка…",
+    openRelease: "Открыть релиз",
+    updatesHint:
+      "Проверяет публичные GitHub Releases (mikenavi/mail-checker) только вручную. Данные ящиков не отправляются, автоустановки нет.",
+    updateUpToDate: (version) =>
+      `Установлена последняя стабильная версия (v${version}).`,
+    updateAvailable: (version) =>
+      `На GitHub Releases доступна версия v${version}.`,
+    updateNoStable: "Стабильные релизы на GitHub не найдены.",
+    updateRateLimited: "Превышен лимит запросов GitHub API. Попробуйте позже.",
+    updateTimeout:
+      "Превышено время ожидания проверки обновлений. Проверьте сеть и повторите попытку.",
+    updateNetworkError:
+      "Не удалось связаться с GitHub Releases. Проверьте интернет-соединение.",
+    updateInvalidResponse:
+      "Получен некорректный или недоверенный ответ GitHub Releases.",
     launchOnStartup: "Автозапуск с Windows",
     theme: "Тема",
     skins: { black: "Чёрная", white: "Белая", dark: "Тёмная" },
@@ -682,6 +908,7 @@ const RU_TRANSLATIONS: Translations = {
       "Проверка IMAP доступна в настольном приложении Windows (WebView2).",
     previewBrowserOnlyDesktop:
       "Открытие системного браузера доступно в настольном приложении.",
+    previewOnlyDesktop: "Это действие доступно в настольном приложении.",
     noHostConnection: "Нет соединения с хостом приложения.",
     requestTimeout: "Превышено время ожидания ответа от приложения.",
   },

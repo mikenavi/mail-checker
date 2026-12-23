@@ -107,3 +107,8 @@ public interface ISoundNotifier
 {
     void PlayNewMailSound(string? customSoundPath = null);
 }
+
+/// <summary>
+/// Результат явной отправки тестового системного уведомления со звуком.
+/// </summary>
+public sealed record TestNotificationResult(bool Success, string? ErrorMessage = null);

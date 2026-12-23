@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Wand2,
 } from "lucide-react";
+import { MailboxHistory } from "@/components/MailboxHistory";
 import { ProviderLogo } from "@/components/ProviderLogo";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -69,6 +70,8 @@ export type EditorFeedback =
   | { kind: "success"; text: string }
   | { kind: "error"; code?: "saveFailed" | "testFailed"; text?: string };
 
+export type MailboxPaneTab = "settings" | "history";
+
 interface MailboxEditorProps {
   onDirty: (dirty: boolean) => void;
   presets: readonly ProviderPresetDto[];
@@ -76,6 +79,8 @@ interface MailboxEditorProps {
   editingEntry: MailboxEntryDto | null;
   isCreating: boolean;
   initialPresetId: string;
+  activeTab?: MailboxPaneTab;
+  onTabChange?: (tab: MailboxPaneTab) => void;
   snapshot: MailboxSnapshotDto | null;
   feedback: EditorFeedback;
   isSaving: boolean;
@@ -179,6 +184,8 @@ export function MailboxEditor({
   editingEntry,
   isCreating,
   initialPresetId,
+  activeTab = "settings",
+  onTabChange,
   snapshot,
   feedback,
   isSaving,
@@ -424,10 +431,13 @@ export function MailboxEditor({
       editingEntry?.config.username.trim() ||
       t.editor.fallbackHeading;
 
+  const recentEvents = snapshot?.recentEvents ?? [];
+  const showHistory = !isCreating && editingEntry !== null && activeTab === "history";
+
   return (
     <section className="flex flex-1 min-w-0 min-h-0 flex-col bg-card/35">
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/80 px-4 select-none">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
           <h2 className="truncate text-[13px] font-semibold text-zinc-100">
             {editorHeading}
           </h2>
@@ -438,32 +448,100 @@ export function MailboxEditor({
           )}
         </div>
 
-        {!isCreating && editingEntry && editingEntry.config.enabled && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
+        <div className="flex shrink-0 items-center gap-1.5">
+          {!isCreating && editingEntry && onTabChange && (
+            <div
+              role="tablist"
+              aria-label={editorHeading}
+              className="inline-flex h-7 items-center rounded-md border border-border bg-muted/60 p-0.5 text-xs"
+            >
+              <button
                 type="button"
-                variant="ghost"
-                size="icon-xs"
-                className="text-zinc-400 hover:text-zinc-100"
-                aria-label={t.editor.checkMailboxAria}
-                onClick={() => onRefreshMailbox(editingEntry.config.id)}
+                role="tab"
+                tabIndex={!showHistory ? 0 : -1}
+                aria-selected={!showHistory}
+                className={cn(
+                  "inline-flex h-6 items-center rounded-sm px-2 text-xs font-medium transition-colors",
+                  !showHistory
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+                onClick={() => onTabChange("settings")}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    onTabChange("history");
+                  }
+                }}
               >
-                <RefreshCw
-                  className={cn(
-                    "size-3.5",
-                    snapshot?.state === "checking" && "animate-spin text-muted-foreground"
-                  )}
-                />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="left" sideOffset={6}>
-              {t.editor.checkMailboxTooltip}
-            </TooltipContent>
-          </Tooltip>
-        )}
+                {t.editor.tabSettings}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                tabIndex={showHistory ? 0 : -1}
+                aria-selected={showHistory}
+                className={cn(
+                  "inline-flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium transition-colors",
+                  showHistory
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+                onClick={() => onTabChange("history")}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    onTabChange("settings");
+                  }
+                }}
+              >
+                <span>{t.editor.tabHistory}</span>
+                {recentEvents.length > 0 && (
+                  <span className="text-[10.5px] text-muted-foreground tabular-nums">
+                    {recentEvents.length}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
+
+          {!isCreating && editingEntry && editingEntry.config.enabled && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className="text-zinc-400 hover:text-zinc-100"
+                  aria-label={t.editor.checkMailboxAria}
+                  onClick={() => onRefreshMailbox(editingEntry.config.id)}
+                >
+                  <RefreshCw
+                    className={cn(
+                      "size-3.5",
+                      snapshot?.state === "checking" && "animate-spin text-muted-foreground"
+                    )}
+                  />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="left" sideOffset={6}>
+                {t.editor.checkMailboxTooltip}
+              </TooltipContent>
+            </Tooltip>
+          )}
+        </div>
       </div>
 
+      {showHistory && editingEntry && (
+        <MailboxHistory
+          events={recentEvents}
+          enabled={editingEntry.config.enabled}
+          isChecking={snapshot?.state === "checking"}
+          onRefreshMailbox={() => onRefreshMailbox(editingEntry.config.id)}
+        />
+      )}
+
+      <div className={showHistory ? "hidden" : "contents"}>
       <ScrollArea type="auto" className="flex-1 min-h-0">
         <form
           id="mailbox-editor-form"
@@ -957,6 +1035,7 @@ export function MailboxEditor({
             {t.editor.save}
           </Button>
         </div>
+      </div>
       </div>
     </section>
   );

@@ -53,6 +53,27 @@ public enum ImapErrorCode
     DefaultCheckError = 15
 }
 
+public enum MailboxEventReasonCode
+{
+    None = 0,
+    ImapError = 1,
+    Custom = 2,
+    IdleCommandRejected = 3,
+    IdleRepeatedDrops = 4,
+    ConnectionRestored = 5
+}
+
+public enum MailboxEventOutcomeCode
+{
+    ReopeningIdle = 1,
+    RetryingInBackground = 2,
+    FallbackToPolling = 3,
+    ErrorShownRetrying = 4,
+    AuthRequired = 5,
+    MonitoringIdle = 6,
+    MonitoringPolling = 7
+}
+
 /// <summary>
 /// Centralized EN/RU localization strings for MailChecker.Core and MailChecker.App.
 /// </summary>
@@ -348,6 +369,149 @@ public static class AppStrings
     public static string TrayMenuSoundAndNotifications(string? language = null) =>
         Pick(language, "Sound & notifications", "Звук и уведомления");
 
+    public static string TrayMenuPauseAlerts(string? language = null) =>
+        Pick(language, "Pause alerts", "Пауза уведомлений");
+
+    public static string TrayMenuPauseOneHour(string? language = null) =>
+        Pick(language, "For 1 hour", "На 1 час");
+
+    public static string TrayMenuPauseUntilMorning(string? language = null) =>
+        Pick(language, "Until 08:00", "До 08:00");
+
+    public static string TrayMenuResumeAlerts(string formattedUntil, string? language = null) =>
+        Pick(language,
+            $"Resume alerts (until {formattedUntil})",
+            $"Возобновить уведомления (до {formattedUntil})");
+
+    public static string TrayTooltipPausedUntil(string formattedUntil, string? language = null) =>
+        Pick(language,
+            $"paused until {formattedUntil}",
+            $"пауза до {formattedUntil}");
+
+    public static string PauseTomorrowTime(string timeHhMm, string? language = null) =>
+        Pick(language,
+            $"tomorrow {timeHhMm}",
+            $"завтра {timeHhMm}");
+
+    // Mailbox event history (reasons and outcomes)
+    public static string FormatMailboxEventReason(
+        MailboxEventReasonCode reasonCode,
+        ImapErrorCode? errorCode,
+        string? errorArgument,
+        string? customReason,
+        string? language = null)
+    {
+        return reasonCode switch
+        {
+            MailboxEventReasonCode.ImapError when errorCode.HasValue =>
+                FormatImapError(errorCode.Value, errorArgument, language),
+            MailboxEventReasonCode.Custom when !string.IsNullOrWhiteSpace(customReason) =>
+                customReason,
+            MailboxEventReasonCode.IdleCommandRejected => Pick(language,
+                "IMAP server rejected IDLE for this folder.",
+                "IMAP-сервер отклонил команду IDLE для этой папки."),
+            MailboxEventReasonCode.IdleRepeatedDrops => Pick(language,
+                "IMAP IDLE dropped repeatedly right after connecting.",
+                "Соединение IMAP IDLE несколько раз прервалось сразу после подключения."),
+            MailboxEventReasonCode.ConnectionRestored => Pick(language,
+                "Mailbox check succeeded after an earlier interruption.",
+                "Проверка ящика снова прошла успешно после сбоя."),
+            _ => FormatImapError(ImapErrorCode.DefaultCheckError, errorArgument, language)
+        };
+    }
+
+    public static string FormatMailboxEventOutcome(MailboxEventOutcomeCode outcomeCode, string? language = null) =>
+        outcomeCode switch
+        {
+            MailboxEventOutcomeCode.ReopeningIdle => Pick(language,
+                "Reopening IMAP IDLE connection automatically.",
+                "Автоматическое переподключение IMAP IDLE."),
+            MailboxEventOutcomeCode.RetryingInBackground => Pick(language,
+                "Previous unread count kept; retrying in background.",
+                "Прежний счётчик сохранён; повторная попытка в фоне."),
+            MailboxEventOutcomeCode.FallbackToPolling => Pick(language,
+                "Switched to periodic polling until the next IDLE check.",
+                "Переключено на периодический опрос до следующей проверки IDLE."),
+            MailboxEventOutcomeCode.ErrorShownRetrying => Pick(language,
+                "Error shown; retrying automatically with backoff.",
+                "Показана ошибка; автоматические повторы продолжаются."),
+            MailboxEventOutcomeCode.AuthRequired => Pick(language,
+                "Sign-in required; verify app password and IMAP access.",
+                "Требуется вход; проверьте пароль приложения и доступ по IMAP."),
+            MailboxEventOutcomeCode.MonitoringIdle => Pick(language,
+                "Recovered; listening via IMAP IDLE.",
+                "Восстановлено; отслеживание через IMAP IDLE."),
+            MailboxEventOutcomeCode.MonitoringPolling => Pick(language,
+                "Recovered; checking by periodic polling.",
+                "Восстановлено; периодическая проверка активна."),
+            _ => string.Empty
+        };
+
+    // Update checker & trusted release links
+    public static string UpdateStatusUpToDate(string currentVersion, string? language = null) =>
+        Pick(language,
+            $"You have the latest stable version (v{currentVersion}).",
+            $"Установлена последняя стабильная версия (v{currentVersion}).");
+
+    public static string UpdateStatusAvailable(string latestVersion, string? language = null) =>
+        Pick(language,
+            $"Version v{latestVersion} is available on GitHub Releases.",
+            $"На GitHub Releases доступна версия v{latestVersion}.");
+
+    public static string UpdateErrorNoStableRelease(string? language = null) =>
+        Pick(language,
+            "No stable release was found on GitHub.",
+            "Стабильные релизы на GitHub не найдены.");
+
+    public static string UpdateErrorRateLimited(string? language = null) =>
+        Pick(language,
+            "GitHub API rate limit reached. Try again later.",
+            "Превышен лимит запросов GitHub API. Попробуйте позже.");
+
+    public static string UpdateErrorTimeout(string? language = null) =>
+        Pick(language,
+            "Update check timed out. Check your connection and try again.",
+            "Превышено время ожидания проверки обновлений. Проверьте сеть и повторите попытку.");
+
+    public static string UpdateErrorNetwork(string? language = null) =>
+        Pick(language,
+            "Could not reach GitHub Releases. Check your internet connection.",
+            "Не удалось связаться с GitHub Releases. Проверьте интернет-соединение.");
+
+    public static string UpdateErrorInvalidResponse(string? language = null) =>
+        Pick(language,
+            "Received an unexpected or untrusted response from GitHub Releases.",
+            "Получен некорректный или недоверенный ответ от GitHub Releases.");
+
+    public static string UntrustedReleaseUrl(string? language = null) =>
+        Pick(language,
+            "Only official mikenavi/mail-checker GitHub Releases links are allowed.",
+            "Разрешены только официальные ссылки GitHub Releases mikenavi/mail-checker.");
+
+    // Test notification
+    public static string TestNotificationTitle(string? language = null) =>
+        AppName(language);
+
+    public static string TestNotificationBody(string? language = null) =>
+        Pick(language,
+            "Test notification: system notifications and sound are working.",
+            "Тестовое уведомление: системные уведомления и звук работают.");
+
+    public static string TestNotificationUnavailable(string? language = null) =>
+        Pick(language,
+            "System notifications are unavailable in this host.",
+            "Системные уведомления недоступны в этом режиме.");
+
+    public static string TestNotificationDbusUnavailable(string? language = null) =>
+        Pick(language,
+            "Desktop notifications are unavailable (session D-Bus is not connected).",
+            "Системные уведомления недоступны (нет подключения к D-Bus сессии).");
+
+    public static string BridgeInvalidPausePreset(string? language = null) =>
+        Pick(language,
+            "Invalid notification pause option.",
+            "Некорректный параметр паузы уведомлений.");
+
     public static string TrayMenuLaunchOnStartup(string? language = null) =>
         OperatingSystem.IsLinux()
             ? Pick(language, "Launch on login", "Автозапуск при входе")
@@ -371,17 +535,6 @@ public static class AppStrings
 
     public static string NotificationOpenAction(string? language = null) =>
         Pick(language, "Open mailbox", "Открыть ящик");
-
-    public static string TrayMenuSize(string? language = null) =>
-        Pick(language, "Menu size", "Размер меню");
-
-    public static string TrayMenuSizeOption(string menuSize, string? language = null) =>
-        TrayMenuSizes.Normalize(menuSize) switch
-        {
-            TrayMenuSizes.Medium => Pick(language, "Medium", "Средний"),
-            TrayMenuSizes.Large => Pick(language, "Large", "Большой"),
-            _ => Pick(language, "Small", "Маленький")
-        };
 
     public static string TrayMenuLanguage(string? language = null) =>
         Pick(language, "Language", "Язык");
@@ -487,6 +640,14 @@ public static class AppStrings
     // WebViewBridge IPC
     public static string BridgeUnsupportedCommand(string? language = null) =>
         Pick(language, "Unsupported command.", "Неподдерживаемая команда.");
+
+    public static string BackupTitle(bool export, string language) => export
+        ? Pick(language, "Export settings", "Экспорт настроек")
+        : Pick(language, "Import settings", "Импорт настроек");
+
+    public static string BackupFailed(bool export, string language) => export
+        ? Pick(language, "Could not save the backup. Choose another JSON file.", "Не удалось сохранить копию. Выберите другой файл JSON.")
+        : Pick(language, "Open a valid Mail Checker backup and try again.", "Выберите корректную копию настроек Mail Checker и повторите импорт.");
 
     public static string BridgeSaveSettingsFailed(string? language = null) =>
         OperatingSystem.IsLinux()

@@ -35,21 +35,89 @@ public sealed partial class SecretRedactor
             return string.Empty;
         }
 
-        var result = text;
-
-        foreach (var secret in _registeredSecrets.Keys)
-        {
-            if (result.Contains(secret, StringComparison.Ordinal))
-            {
-                result = result.Replace(secret, RedactedPlaceholder, StringComparison.Ordinal);
-            }
-        }
+        var result = RedactRegisteredSecrets(text);
 
         result = ImapLoginRegex().Replace(result, "$1 " + RedactedPlaceholder);
         result = ImapAuthRegex().Replace(result, "$1 " + RedactedPlaceholder);
         result = PasswordKeyValueRegex().Replace(result, "$1=" + RedactedPlaceholder);
 
         return result;
+    }
+
+    private string RedactRegisteredSecrets(string text)
+    {
+        if (_registeredSecrets.IsEmpty)
+        {
+            return text;
+        }
+
+        List<(int Start, int End)>? matches = null;
+        foreach (var secret in _registeredSecrets.Keys)
+        {
+            if (string.IsNullOrEmpty(secret))
+            {
+                continue;
+            }
+
+            var searchIndex = 0;
+            while (searchIndex < text.Length)
+            {
+                var found = text.IndexOf(secret, searchIndex, StringComparison.Ordinal);
+                if (found < 0)
+                {
+                    break;
+                }
+
+                matches ??= new List<(int Start, int End)>();
+                matches.Add((found, found + secret.Length));
+                searchIndex = found + 1;
+            }
+        }
+
+        if (matches is null || matches.Count == 0)
+        {
+            return text;
+        }
+
+        matches.Sort(static (a, b) =>
+        {
+            var cmp = a.Start.CompareTo(b.Start);
+            return cmp != 0 ? cmp : a.End.CompareTo(b.End);
+        });
+
+        var sb = new StringBuilder(text.Length);
+        var cursor = 0;
+        var mergedStart = matches[0].Start;
+        var mergedEnd = matches[0].End;
+
+        for (var i = 1; i < matches.Count; i++)
+        {
+            var (start, end) = matches[i];
+            if (start <= mergedEnd)
+            {
+                if (end > mergedEnd)
+                {
+                    mergedEnd = end;
+                }
+            }
+            else
+            {
+                sb.Append(text, cursor, mergedStart - cursor);
+                sb.Append(RedactedPlaceholder);
+                cursor = mergedEnd;
+                mergedStart = start;
+                mergedEnd = end;
+            }
+        }
+
+        sb.Append(text, cursor, mergedStart - cursor);
+        sb.Append(RedactedPlaceholder);
+        if (mergedEnd < text.Length)
+        {
+            sb.Append(text, mergedEnd, text.Length - mergedEnd);
+        }
+
+        return sb.ToString();
     }
 
     [GeneratedRegex(@"(?i)\b(LOGIN\s+\S+)\s+(""[^""]*""|\S+)")]
@@ -130,7 +198,16 @@ public sealed class RedactingFileLogger : IAppLogger
                 var dir = Path.GetDirectoryName(_logFilePath);
                 if (!string.IsNullOrEmpty(dir))
                 {
-                    Directory.CreateDirectory(dir);
+                    if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                    {
+                        Directory.CreateDirectory(
+                            dir,
+                            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                    }
+                    else
+                    {
+                        Directory.CreateDirectory(dir);
+                    }
                 }
 
                 if (File.Exists(_logFilePath))
@@ -143,7 +220,21 @@ public sealed class RedactingFileLogger : IAppLogger
                     }
                 }
 
-                File.AppendAllText(_logFilePath, sb.ToString(), Encoding.UTF8);
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.Append,
+                    Access = FileAccess.Write,
+                    Share = FileShare.Read
+                };
+
+                if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                {
+                    options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                }
+
+                var lineBytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(sb.ToString());
+                using var stream = new FileStream(_logFilePath, options);
+                stream.Write(lineBytes, 0, lineBytes.Length);
             }
             catch
             {

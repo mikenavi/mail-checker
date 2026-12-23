@@ -12,10 +12,11 @@ import {
 import { AppHeader } from "@/components/AppHeader";
 import { DeleteMailboxDialog } from "@/components/DeleteMailboxDialog";
 import { EmptyState } from "@/components/EmptyState";
-import { GlobalSettingsBar } from "@/components/GlobalSettingsBar";
+import { GlobalSettings } from "@/components/GlobalSettings";
 import {
   type EditorFeedback,
   MailboxEditor,
+  type MailboxPaneTab,
 } from "@/components/MailboxEditor";
 import { MailboxList } from "@/components/MailboxList";
 import { MailboxOverview } from "@/components/MailboxOverview";
@@ -33,7 +34,9 @@ import {
 import { I18nProvider } from "@/lib/i18n-context";
 import {
   FALLBACK_PRESETS,
+  formatPauseUntil,
   getFallbackPresets,
+  isNotificationPauseActive,
   PRESET_IDS,
 } from "@/lib/presets";
 import type {
@@ -42,6 +45,7 @@ import type {
   HostCapabilitiesDto,
   MailboxEntryDto,
   MailboxSnapshotDto,
+  NotificationPausePreset,
   ProviderPresetDto,
   SaveMailboxRequestPayload,
   TestConnectionRequestPayload,
@@ -56,11 +60,13 @@ type GlobalErrorState =
 
 const DEFAULT_SETTINGS: GlobalSettingsDto = {
   skin: "black",
+  trayMenuSize: "small",
   language: DEFAULT_LANGUAGE,
   pollIntervalSeconds: 60,
   soundEnabled: true,
   systemNotificationsEnabled: true,
   launchOnStartup: false,
+  notificationsPausedUntilUtc: null,
 };
 
 const EMPTY_STATE: AggregatedMailStateDto = {
@@ -73,6 +79,8 @@ const EMPTY_STATE: AggregatedMailStateDto = {
 
 export default function App() {
   const [bootstrapped, setBootstrapped] = useState(false);
+  const [appVersion, setAppVersion] = useState("1.3.0");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<GlobalSettingsDto>(DEFAULT_SETTINGS);
   const [host, setHost] = useState<HostCapabilitiesDto>(() =>
     getDefaultHostCapabilities()
@@ -86,6 +94,7 @@ export default function App() {
   const [editingMailboxId, setEditingMailboxId] = useState<string | null>(
     null
   );
+  const [editorTab, setEditorTab] = useState<MailboxPaneTab>("settings");
   const [isCreating, setIsCreating] = useState(false);
   const [createPresetId, setCreatePresetId] = useState<string>(
     PRESET_IDS.gmail
@@ -97,6 +106,8 @@ export default function App() {
   const [feedback, setFeedback] = useState<EditorFeedback>(EMPTY_FEEDBACK);
   const [isSaving, setIsSaving] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
+  const [pauseBusy, setPauseBusy] = useState(false);
+  const [pauseTick, setPauseTick] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState<MailboxEntryDto | null>(
     null
   );
@@ -135,6 +146,47 @@ export default function App() {
   const isCreatingRef = useRef(false);
   isCreatingRef.current = isCreating;
 
+  const rawPausedUntilUtc =
+    settings.notificationsPausedUntilUtc ??
+    mailState.notificationsPausedUntilUtc ??
+    null;
+
+  useEffect(() => {
+    if (!rawPausedUntilUtc) {
+      return;
+    }
+
+    const targetMs = Date.parse(rawPausedUntilUtc);
+    if (Number.isNaN(targetMs)) {
+      return;
+    }
+
+    const remainingMs = targetMs - Date.now();
+    if (remainingMs <= 0) {
+      return;
+    }
+
+    // Cap single setTimeout duration to 30 min chunks so long waits stay reliable.
+    const delayMs = Math.min(remainingMs + 250, 30 * 60 * 1000);
+    const timer = window.setTimeout(() => {
+      setPauseTick((n) => n + 1);
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [rawPausedUntilUtc, pauseTick]);
+
+  const nowMs = pauseTick >= 0 ? Date.now() : Date.now();
+  const activePausedUntilUtc = isNotificationPauseActive(
+    rawPausedUntilUtc,
+    nowMs
+  )
+    ? rawPausedUntilUtc
+    : null;
+
+  const pausedUntilText = activePausedUntilUtc
+    ? formatPauseUntil(activePausedUntilUtc, language, nowMs)
+    : "";
+
   const startCreateMailbox = useCallback(
     (presetId: string) => {
       if (isCreatingRef.current) return;
@@ -144,6 +196,7 @@ export default function App() {
         setIsTesting(false);
         setIsCreating(true);
         setEditingMailboxId(null);
+        setEditorTab("settings");
         setCreatePresetId(nextPresetId);
         setDraftPresetId(nextPresetId);
         setCreateSessionSeq((prev) => prev + 1);
@@ -160,6 +213,9 @@ export default function App() {
       onBootstrap: (payload) => {
         const nextLang = normalizeLanguage(payload.settings.language);
         setSettings({ ...payload.settings, language: nextLang });
+        if (payload.appVersion) {
+          setAppVersion(payload.appVersion);
+        }
         if (payload.host) {
           setHost(payload.host);
         }
@@ -176,6 +232,7 @@ export default function App() {
           const nextPresetId = payload.pendingAction.presetId || PRESET_IDS.gmail;
           setIsCreating(true);
           setEditingMailboxId(null);
+          setEditorTab("settings");
           setCreatePresetId(nextPresetId);
           setDraftPresetId(nextPresetId);
           setCreateSessionSeq((prev) => prev + 1);
@@ -212,6 +269,7 @@ export default function App() {
             payload.mailboxes.some((m) => m.config.id === currentId);
           if (currentId !== null && !stillExists) {
             setEditingMailboxId(null);
+            setEditorTab("settings");
             setDirty(false);
             setFeedback(EMPTY_FEEDBACK);
           }
@@ -241,6 +299,7 @@ export default function App() {
     setIsTesting(false);
     setIsCreating(false);
     setEditingMailboxId(null);
+    setEditorTab("settings");
     setDirty(false);
     setFeedback(EMPTY_FEEDBACK);
   }, []);
@@ -253,10 +312,14 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      const isQuitKey =
+        event.key.toLowerCase() === "q" ||
+        (event.code === "KeyQ" && !/^[\x20-\x7e]$/.test(event.key));
+
       if (
         (event.ctrlKey || event.metaKey) &&
         !event.altKey &&
-        event.key.toLowerCase() === "q" &&
+        isQuitKey &&
         host.canExitFromWindow
       ) {
         event.preventDefault();
@@ -285,7 +348,9 @@ export default function App() {
         }
 
         event.preventDefault();
-        if (isEditorOpen) {
+        if (settingsOpen) {
+          setSettingsOpen(false);
+        } else if (isEditorOpen) {
           navigate(handleExitEditor);
         } else if (host.trayAvailable) {
           bridge.hideWindow();
@@ -303,6 +368,7 @@ export default function App() {
     handleRefreshAll,
     host.canExitFromWindow,
     host.trayAvailable,
+    settingsOpen,
     isEditorOpen,
   ]);
 
@@ -328,6 +394,7 @@ export default function App() {
   const handleConfigureMailbox = useCallback(
     (mailboxId: string) => {
       if (!isCreatingRef.current && editingIdRef.current === mailboxId) {
+        setEditorTab("settings");
         return;
       }
       navigate(() => {
@@ -335,6 +402,25 @@ export default function App() {
         setIsTesting(false);
         setIsCreating(false);
         setEditingMailboxId(mailboxId);
+        setEditorTab("settings");
+        setFeedback(EMPTY_FEEDBACK);
+      });
+    },
+    [navigate]
+  );
+
+  const handleViewHistory = useCallback(
+    (mailboxId: string) => {
+      if (!isCreatingRef.current && editingIdRef.current === mailboxId) {
+        setEditorTab("history");
+        return;
+      }
+      navigate(() => {
+        testSeqRef.current++;
+        setIsTesting(false);
+        setIsCreating(false);
+        setEditingMailboxId(mailboxId);
+        setEditorTab("history");
         setFeedback(EMPTY_FEEDBACK);
       });
     },
@@ -484,6 +570,27 @@ export default function App() {
     []
   );
 
+  const handlePauseAlerts = useCallback(
+    async (preset: NotificationPausePreset) => {
+      setPauseBusy(true);
+      setGlobalError(null);
+      try {
+        const result = await bridge.setNotificationPause(preset);
+        if (result.data?.settings) {
+          const nextLang = normalizeLanguage(result.data.settings.language);
+          setSettings({ ...result.data.settings, language: nextLang });
+          setPauseTick((n) => n + 1);
+        }
+        if (!result.ok && result.error) {
+          setGlobalError({ text: result.error });
+        }
+      } finally {
+        setPauseBusy(false);
+      }
+    },
+    []
+  );
+
   const resolvedGlobalError = globalError
     ? globalError.text ||
       (globalError.code === "deleteFailed"
@@ -503,10 +610,15 @@ export default function App() {
         <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
           <AppHeader
             state={mailState}
-            showBackToOverview={showEditor && mailboxes.length > 0}
+            settingsOpen={settingsOpen}
+            onToggleSettings={bootstrapped ? () => setSettingsOpen(!settingsOpen) : undefined}
+            showBackToOverview={!settingsOpen && showEditor && mailboxes.length > 0}
             onBackToOverview={requestExitEditor}
             showQuitButton={!host.trayAvailable && host.canExitFromWindow}
             onQuit={() => bridge.quitApplication()}
+            pausedUntilText={pausedUntilText || null}
+            pauseBusy={pauseBusy}
+            onResumeAlerts={() => void handlePauseAlerts("resume")}
           />
 
           {bootstrapped && host.platform === "linux" && !host.trayAvailable && (
@@ -519,78 +631,99 @@ export default function App() {
             </div>
           )}
 
-          {!bootstrapped ? (
-            <main className="flex flex-1 min-h-0 items-center justify-center bg-background">
-              <div className="space-y-2.5 text-center">
-                <div className="mx-auto h-3 w-36 animate-pulse rounded bg-zinc-800" />
-                <div className="mx-auto h-2.5 w-52 animate-pulse rounded bg-zinc-900" />
-              </div>
-            </main>
-          ) : showEmptyState ? (
-            <EmptyState presets={presets} onStartCreate={startCreateMailbox} />
-          ) : (
-            <main className="flex flex-1 min-h-0 overflow-hidden">
-              {mailboxes.length > 0 && (
-                <MailboxList
-                  mailboxes={mailboxes}
-                  snapshotsById={snapshotsById}
-                  editingMailboxId={isCreating ? null : editingEntry?.config.id ?? null}
-                  isCreating={isCreating}
-                  draftPresetId={draftPresetId}
-                  activeMailboxCount={mailState.activeMailboxCount}
-                  isAnyChecking={mailState.isAnyChecking}
-                  isBusy={isSaving || isDeleting}
-                  onConfigureMailbox={handleConfigureMailbox}
-                  onStartCreate={() => startCreateMailbox(PRESET_IDS.gmail)}
-                  onRefreshAll={handleRefreshAll}
-                  onRefreshMailbox={handleRefreshMailbox}
-                  onMove={handleMoveMailbox}
-                  onOpenWebmail={(mailboxId, url) =>
-                    void handleOpenWebmail({ mailboxId, url })
-                  }
-                  onRequestDelete={(entry) => {
-                    if (!isSaving && !isDeleting) setDeleteTarget(entry);
-                  }}
-                />
-              )}
-
-              {showEditor ? (
-                <MailboxEditor
-                  key={editorResetKey}
-                  onDirty={setDirty}
-                  presets={presets}
-                  existingMailboxes={mailboxes}
-                  editingEntry={editingEntry}
-                  isCreating={isCreating}
-                  initialPresetId={createPresetId}
-                  snapshot={activeSnapshot}
-                  feedback={feedback}
-                  isSaving={isSaving}
-                  isTesting={isTesting}
-                  onSave={(payload) => void handleSaveMailbox(payload)}
-                  onTestConnection={(payload) =>
-                    void handleTestConnection(payload)
-                  }
-                  onCancelCreate={requestExitEditor}
-                  onRefreshMailbox={handleRefreshMailbox}
-                  onOpenWebmailUrl={(url) => void handleOpenWebmail({ url })}
-                  onClearFeedback={() => setFeedback(EMPTY_FEEDBACK)}
-                  onDraftPresetChange={setDraftPresetId}
-                />
-              ) : (
-                <MailboxOverview
-                  mailboxes={mailboxes}
-                  snapshotsById={snapshotsById}
-                  state={mailState}
-                  onOpenWebmail={(mailboxId, url) =>
-                    void handleOpenWebmail({ mailboxId, url })
-                  }
-                  onRefreshMailbox={handleRefreshMailbox}
-                  onConfigureMailbox={handleConfigureMailbox}
-                />
-              )}
-            </main>
+          {settingsOpen && (
+            <GlobalSettings
+              settings={settings}
+              appVersion={appVersion}
+              hasDraft={dirty || isSaving || isDeleting}
+              pausedUntilUtc={activePausedUntilUtc}
+              pauseBusy={pauseBusy}
+              onPauseAlerts={handlePauseAlerts}
+              onImported={handleExitEditor}
+              trayAvailable={host.trayAvailable}
+              onUpdate={(patch) => void handleUpdateGlobalSettings(patch)}
+            />
           )}
+
+          {/* Keep the mailbox draft mounted while viewing app settings. */}
+          <div className={settingsOpen ? "hidden" : "contents"}>
+            {!bootstrapped ? (
+              <main className="flex flex-1 min-h-0 items-center justify-center bg-background">
+                <div className="space-y-2.5 text-center">
+                  <div className="mx-auto h-3 w-36 animate-pulse rounded bg-zinc-800" />
+                  <div className="mx-auto h-2.5 w-52 animate-pulse rounded bg-zinc-900" />
+                </div>
+              </main>
+            ) : showEmptyState ? (
+              <EmptyState presets={presets} onStartCreate={startCreateMailbox} />
+            ) : (
+              <main className="flex flex-1 min-h-0 overflow-hidden">
+                {mailboxes.length > 0 && (
+                  <MailboxList
+                    mailboxes={mailboxes}
+                    snapshotsById={snapshotsById}
+                    editingMailboxId={isCreating ? null : editingEntry?.config.id ?? null}
+                    isCreating={isCreating}
+                    draftPresetId={draftPresetId}
+                    activeMailboxCount={mailState.activeMailboxCount}
+                    isAnyChecking={mailState.isAnyChecking}
+                    isBusy={isSaving || isDeleting}
+                    onConfigureMailbox={handleConfigureMailbox}
+                    onViewHistory={handleViewHistory}
+                    onStartCreate={() => startCreateMailbox(PRESET_IDS.gmail)}
+                    onRefreshAll={handleRefreshAll}
+                    onRefreshMailbox={handleRefreshMailbox}
+                    onMove={handleMoveMailbox}
+                    onOpenWebmail={(mailboxId, url) =>
+                      void handleOpenWebmail({ mailboxId, url })
+                    }
+                    onRequestDelete={(entry) => {
+                      if (!isSaving && !isDeleting) setDeleteTarget(entry);
+                    }}
+                  />
+                )}
+
+                {showEditor ? (
+                  <MailboxEditor
+                    key={editorResetKey}
+                    onDirty={setDirty}
+                    presets={presets}
+                    existingMailboxes={mailboxes}
+                    editingEntry={editingEntry}
+                    isCreating={isCreating}
+                    initialPresetId={createPresetId}
+                    activeTab={editorTab}
+                    onTabChange={setEditorTab}
+                    snapshot={activeSnapshot}
+                    feedback={feedback}
+                    isSaving={isSaving}
+                    isTesting={isTesting}
+                    onSave={(payload) => void handleSaveMailbox(payload)}
+                    onTestConnection={(payload) =>
+                      void handleTestConnection(payload)
+                    }
+                    onCancelCreate={requestExitEditor}
+                    onRefreshMailbox={handleRefreshMailbox}
+                    onOpenWebmailUrl={(url) => void handleOpenWebmail({ url })}
+                    onClearFeedback={() => setFeedback(EMPTY_FEEDBACK)}
+                    onDraftPresetChange={setDraftPresetId}
+                  />
+                ) : (
+                  <MailboxOverview
+                    mailboxes={mailboxes}
+                    snapshotsById={snapshotsById}
+                    state={mailState}
+                    onOpenWebmail={(mailboxId, url) =>
+                      void handleOpenWebmail({ mailboxId, url })
+                    }
+                    onRefreshMailbox={handleRefreshMailbox}
+                    onConfigureMailbox={handleConfigureMailbox}
+                    onViewHistory={handleViewHistory}
+                  />
+                )}
+              </main>
+            )}
+          </div>
 
           {resolvedGlobalError && (
             <div
@@ -637,12 +770,6 @@ export default function App() {
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>
-
-          <GlobalSettingsBar
-            settings={settings}
-            trayAvailable={host.trayAvailable}
-            onUpdate={(patch) => void handleUpdateGlobalSettings(patch)}
-          />
 
           <DeleteMailboxDialog
             mailbox={deleteTarget}

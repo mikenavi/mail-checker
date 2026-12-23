@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   ExternalLink,
+  History,
   Loader2,
   PauseCircle,
   RefreshCw,
@@ -34,6 +35,7 @@ interface MailboxOverviewProps {
   onOpenWebmail: (mailboxId: string, url: string) => void;
   onRefreshMailbox: (mailboxId: string) => void;
   onConfigureMailbox: (mailboxId: string) => void;
+  onViewHistory: (mailboxId: string) => void;
 }
 
 interface MailboxWithSnapshot {
@@ -68,6 +70,7 @@ export function MailboxOverview({
   onOpenWebmail,
   onRefreshMailbox,
   onConfigureMailbox,
+  onViewHistory,
 }: MailboxOverviewProps) {
   const { language, t } = useI18n();
 
@@ -349,6 +352,17 @@ export function MailboxOverview({
                                 )}
                               />
                               {t.editor.retry}
+                            </Button>
+
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 gap-1.5 px-2 text-xs text-zinc-200 hover:bg-accent"
+                              onClick={() => onViewHistory(entry.config.id)}
+                            >
+                              <History className="size-3" />
+                              {t.overview.history}
                             </Button>
 
                             <Button

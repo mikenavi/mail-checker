@@ -18,6 +18,8 @@ namespace MailChecker.App.UI;
 internal sealed class MainForm : Form
 {
     private const string WebView2DownloadUrl = "https://developer.microsoft.com/microsoft-edge/webview2/";
+    private const int MaxAutoReloadAttempts = 1;
+    private static readonly TimeSpan CrashReloadResetWindow = TimeSpan.FromMinutes(1);
 
     private enum FallbackKind
     {
@@ -38,6 +40,8 @@ internal sealed class MainForm : Form
     private FallbackKind _activeFallback = FallbackKind.None;
     private WebView2? _webView;
     private Panel? _fallbackPanel;
+    private int _crashReloadAttempts;
+    private DateTimeOffset _lastCrashUtc = DateTimeOffset.MinValue;
     private bool _allowClose;
     private bool _initializing;
     private bool _coreConfigured;
@@ -49,7 +53,9 @@ internal sealed class MainForm : Form
         IWebLauncher webLauncher,
         MailMonitorCoordinator coordinator,
         IAppLogger logger,
-        Action<AppSettings, string?, string?> onSettingsCommitted)
+        Action<AppSettings, string?, string?> onSettingsCommitted,
+        IUpdateChecker? updateChecker = null,
+        Func<string, Task<TestNotificationResult>>? sendTestNotificationAsync = null)
     {
         _webLauncher = webLauncher;
         _logger = logger;
@@ -69,7 +75,11 @@ internal sealed class MainForm : Form
             logger: logger,
             onSettingsCommitted: onSettingsCommitted,
             onHideWindow: HideWindowToTray,
-            postJsonToUi: PostJsonToWebView);
+            postJsonToUi: PostJsonToWebView,
+            dispatchToUi: DispatchToUiThread,
+            chooseBackupFile: ChooseBackupFile,
+            updateChecker: updateChecker,
+            sendTestNotificationAsync: sendTestNotificationAsync);
 
         SuspendLayout();
 
@@ -118,14 +128,32 @@ internal sealed class MainForm : Form
         _bridge.SyncAutoStartToggle(enabled);
     }
 
-    public void SyncGlobalNotificationToggles(bool soundEnabled, bool systemNotificationsEnabled)
+    public void SyncGlobalNotificationToggles(
+        bool soundEnabled,
+        bool systemNotificationsEnabled,
+        bool? restoreSoundEnabled = null,
+        bool? restoreSystemNotificationsEnabled = null)
     {
         if (IsDisposed)
         {
             return;
         }
 
-        _bridge.SyncGlobalNotificationToggles(soundEnabled, systemNotificationsEnabled);
+        _bridge.SyncGlobalNotificationToggles(
+            soundEnabled,
+            systemNotificationsEnabled,
+            restoreSoundEnabled,
+            restoreSystemNotificationsEnabled);
+    }
+
+    public void SyncNotificationsPausedUntil(DateTimeOffset? pausedUntilUtc)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        _bridge.SyncNotificationsPausedUntil(pausedUntilUtc);
     }
 
     public void ApplyLanguage(string language)
@@ -163,16 +191,6 @@ internal sealed class MainForm : Form
         if (IsHandleCreated) NativeDarkMode.ApplyWindowDarkChrome(Handle);
         if (_webView is not null) _webView.DefaultBackgroundColor = Theme.Canvas;
         if (fromTray) _bridge.SyncTheme(Theme.Skin);
-    }
-
-    public void SyncTrayMenuSize(string menuSize)
-    {
-        if (IsDisposed)
-        {
-            return;
-        }
-
-        _bridge.SyncTrayMenuSize(menuSize);
     }
 
     public void OpenAddMailboxFlow(string presetId = ProviderPresets.GmailId)
@@ -247,6 +265,7 @@ internal sealed class MainForm : Form
             if (_webView.CoreWebView2 is { } core)
             {
                 core.WebResourceRequested -= OnWebResourceRequested;
+                core.ContextMenuRequested -= OnContextMenuRequested;
                 core.WebMessageReceived -= OnWebMessageReceived;
                 core.NavigationStarting -= OnNavigationStarting;
                 core.FrameNavigationStarting -= OnFrameNavigationStarting;
@@ -322,6 +341,8 @@ internal sealed class MainForm : Form
                 _coreConfigured = true;
             }
 
+            _crashReloadAttempts = 0;
+            _lastCrashUtc = DateTimeOffset.MinValue;
             _webView.Visible = true;
             core.Navigate(EmbeddedWebAssets.EntryUrl);
         }
@@ -372,19 +393,7 @@ internal sealed class MainForm : Form
 
         core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
         core.WebResourceRequested += OnWebResourceRequested;
-        core.ContextMenuRequested += (_, args) =>
-        {
-            if (!args.ContextMenuTarget.IsEditable)
-            {
-                args.Handled = true;
-                return;
-            }
-            for (var i = args.MenuItems.Count - 1; i >= 0; i--)
-            {
-                if (args.MenuItems[i].Name is not ("cut" or "copy" or "paste" or "selectAll" or "undo" or "redo"))
-                    args.MenuItems.RemoveAt(i);
-            }
-        };
+        core.ContextMenuRequested += OnContextMenuRequested;
         core.WebMessageReceived += OnWebMessageReceived;
         core.NavigationStarting += OnNavigationStarting;
         core.FrameNavigationStarting += OnFrameNavigationStarting;
@@ -392,6 +401,23 @@ internal sealed class MainForm : Form
         core.DownloadStarting += OnDownloadStarting;
         core.PermissionRequested += OnPermissionRequested;
         core.ProcessFailed += OnProcessFailed;
+    }
+
+    private static void OnContextMenuRequested(object? sender, CoreWebView2ContextMenuRequestedEventArgs args)
+    {
+        if (!args.ContextMenuTarget.IsEditable)
+        {
+            args.Handled = true;
+            return;
+        }
+
+        for (var i = args.MenuItems.Count - 1; i >= 0; i--)
+        {
+            if (args.MenuItems[i].Name is not ("cut" or "copy" or "paste" or "selectAll" or "undo" or "redo"))
+            {
+                args.MenuItems.RemoveAt(i);
+            }
+        }
     }
 
     private void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
@@ -464,6 +490,21 @@ internal sealed class MainForm : Form
         e.Handled = true;
     }
 
+    private async Task<string?> ChooseBackupFile(bool export)
+    {
+        // Leave the WebView2 message callback before starting a modal message loop.
+        await Task.Yield();
+        if (IsDisposed) return null;
+        using FileDialog dialog = export
+            ? new SaveFileDialog { FileName = $"MailChecker-{DateTime.Now:yyyy-MM-dd}.json" }
+            : new OpenFileDialog();
+        dialog.Title = AppStrings.BackupTitle(export, _language);
+        dialog.Filter = "JSON (*.json)|*.json";
+        dialog.DefaultExt = "json";
+        dialog.RestoreDirectory = true;
+        return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+    }
+
     private void OnDownloadStarting(object? sender, CoreWebView2DownloadStartingEventArgs e)
     {
         e.Cancel = true;
@@ -488,8 +529,19 @@ internal sealed class MainForm : Form
             if (IsDisposed || sender is not CoreWebView2 core || _webView?.CoreWebView2 != core) return;
             if (kind == CoreWebView2ProcessFailedKind.RenderProcessExited)
             {
-                core.Navigate(EmbeddedWebAssets.EntryUrl);
-                return;
+                var now = DateTimeOffset.UtcNow;
+                if (now - _lastCrashUtc > CrashReloadResetWindow)
+                {
+                    _crashReloadAttempts = 0;
+                }
+
+                _lastCrashUtc = now;
+                if (_crashReloadAttempts < MaxAutoReloadAttempts)
+                {
+                    _crashReloadAttempts++;
+                    core.Navigate(EmbeddedWebAssets.EntryUrl);
+                    return;
+                }
             }
             DetachWebView();
             ShowFallbackPanel(FallbackKind.ProcessExited);
@@ -536,27 +588,60 @@ internal sealed class MainForm : Form
 
     private void PostJsonToWebView(string json)
     {
-        if (IsDisposed || _webView is null || _webView.IsDisposed || _webView.CoreWebView2 is null)
+        DispatchToUiThread(() =>
         {
+            if (IsDisposed || _webView is null || _webView.IsDisposed || _webView.CoreWebView2 is null)
+            {
+                return;
+            }
+
+            try
+            {
+                _webView.CoreWebView2.PostWebMessageAsJson(json);
+            }
+            catch (Exception ex)
+            {
+                _logger.Warn($"IPC: не удалось отправить сообщение в UI: {ex.Message}");
+            }
+        });
+    }
+
+    private void DispatchToUiThread(Action action)
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        if (!InvokeRequired)
+        {
+            action();
             return;
         }
 
         try
         {
-            _webView.CoreWebView2.PostWebMessageAsJson(json);
+            BeginInvoke(action);
         }
-        catch (Exception ex)
+        catch (ObjectDisposedException)
         {
-            _logger.Warn($"IPC: не удалось отправить сообщение в UI: {ex.Message}");
+            // Окно уже закрывается.
+        }
+        catch (InvalidOperationException)
+        {
+            // Дескриптор окна уже уничтожен.
         }
     }
 
     private void HideWindowToTray()
     {
-        if (!IsDisposed)
+        DispatchToUiThread(() =>
         {
-            Hide();
-        }
+            if (!IsDisposed)
+            {
+                Hide();
+            }
+        });
     }
 
     private void ShowFallbackPanel(FallbackKind kind)

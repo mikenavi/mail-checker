@@ -513,17 +513,266 @@ public sealed class SettingsAndSecurityTests
     }
 
     [Fact]
-    public void Localization_TrayMenuSizeLabels_SupportEnglishAndRussian()
+    public void JsonSettingsStore_UnknownEnumValues_FallBackToDefaultsWithoutCorruptingConfig()
     {
-        Assert.Equal("Menu size", AppStrings.TrayMenuSize(AppLanguages.English));
-        Assert.Equal("Размер меню", AppStrings.TrayMenuSize(AppLanguages.Russian));
+        var tempDir = Path.Combine(Path.GetTempPath(), "MailCheckerEnumFallback_" + Guid.NewGuid().ToString("N"));
+        var settingsFile = Path.Combine(tempDir, "settings.json");
 
-        Assert.Equal("Small", AppStrings.TrayMenuSizeOption(TrayMenuSizes.Small, AppLanguages.English));
-        Assert.Equal("Medium", AppStrings.TrayMenuSizeOption(TrayMenuSizes.Medium, AppLanguages.English));
-        Assert.Equal("Large", AppStrings.TrayMenuSizeOption(TrayMenuSizes.Large, AppLanguages.English));
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            File.WriteAllText(
+                settingsFile,
+                """
+                {
+                  "schemaVersion": 1,
+                  "skin": "future-theme",
+                  "language": "ru",
+                  "pollIntervalSeconds": 120,
+                  "mailboxes": [
+                    {
+                      "id": "m1",
+                      "displayName": "Work",
+                      "presetId": "gmail",
+                      "imapHost": "imap.gmail.com",
+                      "imapPort": 993,
+                      "securityMode": "futureTlsMode",
+                      "username": "work@example.test",
+                      "folderName": "INBOX",
+                      "enabled": true
+                    }
+                  ]
+                }
+                """);
 
-        Assert.Equal("Маленький", AppStrings.TrayMenuSizeOption(TrayMenuSizes.Small, AppLanguages.Russian));
-        Assert.Equal("Средний", AppStrings.TrayMenuSizeOption(TrayMenuSizes.Medium, AppLanguages.Russian));
-        Assert.Equal("Большой", AppStrings.TrayMenuSizeOption(TrayMenuSizes.Large, AppLanguages.Russian));
+            var store = new JsonSettingsStore(settingsFile);
+            var loaded = store.Load();
+
+            Assert.Equal(AppSkin.Black, loaded.Skin);
+            Assert.Equal(AppLanguages.Russian, loaded.Language);
+            Assert.Equal(120, loaded.PollIntervalSeconds);
+            Assert.Single(loaded.Mailboxes);
+            Assert.Equal("Work", loaded.Mailboxes[0].DisplayName);
+            Assert.Equal(ImapSecurityMode.SslOnConnect, loaded.Mailboxes[0].SecurityMode);
+            Assert.Empty(Directory.GetFiles(tempDir, "settings.json.corrupt.*.bak"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void JsonSettingsStore_LockedSettingsFile_ThrowsIoExceptionWithoutCorruptBackupOrEmptyFallback()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "MailCheckerLockedLoad_" + Guid.NewGuid().ToString("N"));
+        var settingsFile = Path.Combine(tempDir, "settings.json");
+
+        try
+        {
+            var store = new JsonSettingsStore(settingsFile);
+            store.Save(new AppSettings
+            {
+                Mailboxes =
+                [
+                    new MailboxConfig
+                    {
+                        Id = "keep-me",
+                        DisplayName = "Keep Me",
+                        ImapHost = "imap.gmail.com",
+                        Username = "keep@example.test"
+                    }
+                ]
+            });
+
+            var originalJson = File.ReadAllText(settingsFile);
+
+            using (var exclusiveLock = new FileStream(settingsFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.Throws<IOException>(() => store.Load());
+            }
+
+            Assert.Empty(Directory.GetFiles(tempDir, "settings.json.corrupt.*.bak"));
+            Assert.Equal(originalJson, File.ReadAllText(settingsFile));
+
+            var loadedAfterUnlock = store.Load();
+            Assert.Single(loadedAfterUnlock.Mailboxes);
+            Assert.Equal("keep-me", loadedAfterUnlock.Mailboxes[0].Id);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void JsonSettingsStore_AndRedactingFileLogger_CreateOwnerOnlyPermissionsOnLinux()
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;
+        }
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "MailCheckerPerms_" + Guid.NewGuid().ToString("N"));
+        var configDir = Path.Combine(tempDir, "config");
+        var settingsFile = Path.Combine(configDir, "settings.json");
+        var logsDir = Path.Combine(tempDir, "logs");
+        var logFile = Path.Combine(logsDir, "mailchecker.log");
+
+        try
+        {
+            var store = new JsonSettingsStore(settingsFile);
+            store.Save(new AppSettings());
+
+            var logger = new RedactingFileLogger(logFile);
+            logger.Info("permissions check");
+
+            const UnixFileMode expectedFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            const UnixFileMode expectedDirMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
+            Assert.Equal(expectedDirMode, File.GetUnixFileMode(configDir));
+            Assert.Equal(expectedFileMode, File.GetUnixFileMode(settingsFile));
+            Assert.Equal(expectedDirMode, File.GetUnixFileMode(logsDir));
+            Assert.Equal(expectedFileMode, File.GetUnixFileMode(logFile));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void SecretRedactor_OverlappingAndPlaceholderSubstringSecrets_NeverLeakFragments()
+    {
+        var redactor = new SecretRedactor();
+        redactor.RegisterSecret("abc");
+        redactor.RegisterSecret("abcdef");
+        redactor.RegisterSecret("pass123");
+        redactor.RegisterSecret("123secret");
+        redactor.RegisterSecret("aba");
+        redactor.RegisterSecret("RED");
+
+        var redacted = redactor.Redact("one=abcdef two=pass123secret three=ababa ok=visible");
+
+        Assert.DoesNotContain("abc", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("def", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("pass123", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("aba", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("[[REDACTED]", redacted, StringComparison.Ordinal);
+        Assert.Equal("one=[REDACTED] two=[REDACTED] three=[REDACTED] ok=visible", redacted);
+    }
+
+    [Fact]
+    public void AppSettings_ToggleGlobalNotificationsFromTray_PreservesIndividualChannelsAcrossOffOnAndPersistence()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "MailCheckerNotifToggle_" + Guid.NewGuid().ToString("N"));
+        var settingsFile = Path.Combine(tempDir, "settings.json");
+
+        try
+        {
+            var store = new JsonSettingsStore(settingsFile);
+
+            // Case 1: Only system notifications enabled -> off -> persist/reload -> on restores (false, true).
+            var settings = new AppSettings { SoundEnabled = false, SystemNotificationsEnabled = true };
+            settings.ToggleGlobalNotificationsFromTray();
+            Assert.False(settings.SoundEnabled);
+            Assert.False(settings.SystemNotificationsEnabled);
+
+            store.Save(settings);
+            var reloadedMuted = store.Load();
+            reloadedMuted.ToggleGlobalNotificationsFromTray();
+            Assert.False(reloadedMuted.SoundEnabled);
+            Assert.True(reloadedMuted.SystemNotificationsEnabled);
+            Assert.Null(reloadedMuted.RestoreSoundEnabled);
+            Assert.Null(reloadedMuted.RestoreSystemNotificationsEnabled);
+
+            // Case 2: Only sound enabled -> off -> on restores (true, false).
+            var soundOnly = new AppSettings { SoundEnabled = true, SystemNotificationsEnabled = false };
+            soundOnly.ToggleGlobalNotificationsFromTray();
+            Assert.False(soundOnly.SoundEnabled);
+            Assert.False(soundOnly.SystemNotificationsEnabled);
+            soundOnly.ToggleGlobalNotificationsFromTray();
+            Assert.True(soundOnly.SoundEnabled);
+            Assert.False(soundOnly.SystemNotificationsEnabled);
+
+            // Case 3: Both manually off with no prior tray mute -> turning on enables both.
+            var bothOff = new AppSettings { SoundEnabled = false, SystemNotificationsEnabled = false };
+            bothOff.ToggleGlobalNotificationsFromTray();
+            Assert.True(bothOff.SoundEnabled);
+            Assert.True(bothOff.SystemNotificationsEnabled);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public void JsonSettingsStore_PersistsTemporaryNotificationPauseAcrossRestart_AndBackupExcludesIt()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "MailCheckerPausePersist_" + Guid.NewGuid().ToString("N"));
+        var settingsFile = Path.Combine(tempDir, "settings.json");
+        var backupFile = Path.Combine(tempDir, "backup.json");
+
+        try
+        {
+            var store = new JsonSettingsStore(settingsFile);
+            var pauseUntil = new DateTimeOffset(2026, 12, 24, 15, 0, 0, TimeSpan.Zero);
+            var settings = new AppSettings
+            {
+                SoundEnabled = false,
+                SystemNotificationsEnabled = true,
+                NotificationsPausedUntilUtc = pauseUntil,
+                Mailboxes =
+                [
+                    new MailboxConfig
+                    {
+                        Id = "m1",
+                        DisplayName = "Work",
+                        PresetId = ProviderPresets.GmailId,
+                        ImapHost = "imap.gmail.com",
+                        Username = "work@example.test",
+                        NotificationsEnabled = true
+                    }
+                ]
+            };
+
+            store.Save(settings);
+
+            var reloaded = store.Load();
+            Assert.Equal(pauseUntil, reloaded.NotificationsPausedUntilUtc);
+            Assert.False(reloaded.SoundEnabled);
+            Assert.True(reloaded.SystemNotificationsEnabled);
+            Assert.True(reloaded.Mailboxes.Single().NotificationsEnabled);
+
+            SettingsBackup.Export(backupFile, reloaded);
+            var backupJson = File.ReadAllText(backupFile);
+            Assert.DoesNotContain("notificationsPausedUntilUtc", backupJson, StringComparison.OrdinalIgnoreCase);
+
+            var imported = SettingsBackup.Read(backupFile, reloaded);
+            Assert.Null(imported.NotificationsPausedUntilUtc);
+            Assert.False(imported.SoundEnabled);
+            Assert.True(imported.SystemNotificationsEnabled);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                Directory.Delete(tempDir, recursive: true);
+            }
+        }
     }
 }
