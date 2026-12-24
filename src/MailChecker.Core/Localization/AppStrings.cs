@@ -610,6 +610,11 @@ public static class AppStrings
             "System keyring (Secret Service / libsecret) is unavailable. Unlock or start your keyring service (such as GNOME Keyring or KWallet) and try again. Plaintext password storage is disabled.",
             "Системная связка ключей (Secret Service / libsecret) недоступна. Разблокируйте или запустите службу связки ключей (например, GNOME Keyring или KWallet) и повторите попытку. Хранение паролей в открытом виде отключено.");
 
+    public static string SecretServiceLibraryMissing(string? language = null) =>
+        Pick(language,
+            "System keyring library (libsecret-1.so.0) is not installed. Install the libsecret package for your distribution (for example, libsecret-1-0 on Debian/Ubuntu/openSUSE or libsecret on Fedora/Arch) and restart Mail Checker. Plaintext password storage is disabled.",
+            "Библиотека системной связки ключей (libsecret-1.so.0) не установлена. Установите пакет libsecret для вашего дистрибутива (например, libsecret-1-0 в Debian/Ubuntu/openSUSE или libsecret в Fedora/Arch) и перезапустите Почтовую чекалку. Хранение паролей в открытом виде отключено.");
+
     public static string SecretServiceSaveFailed(string? details = null, string? language = null) =>
         string.IsNullOrWhiteSpace(details)
             ? Pick(language,
@@ -818,11 +823,35 @@ public static class AppStrings
     public static string LinuxFallbackWebKitMissingDescription(string? language = null) =>
         Pick(language,
             "The mailbox settings window requires WebKit2GTK (libwebkit2gtk-4.1.so.0 or libwebkit2gtk-4.0.so.37). " +
-            "Install the distribution package (for example libwebkit2gtk-4.1-0 on Debian/Ubuntu, webkit2gtk4.1 on Fedora, or webkit2gtk-4.1 on Arch) and click \"Retry\".\n\n" +
+            "Install the distribution package (for example libwebkit2gtk-4.1-0 on Debian/Ubuntu, webkit2gtk4.1 on Fedora, libwebkit2gtk-4_1-0 on openSUSE, or webkit2gtk-4.1 on Arch) and click \"Retry\".\n\n" +
             "Background mail checking and the system tray continue working.",
             "Для отображения окна настроек требуется библиотека WebKit2GTK (libwebkit2gtk-4.1.so.0 или libwebkit2gtk-4.0.so.37). " +
-            "Установите пакет вашего дистрибутива (например, libwebkit2gtk-4.1-0 в Debian/Ubuntu, webkit2gtk4.1 в Fedora или webkit2gtk-4.1 в Arch) и нажмите «Повторить».\n\n" +
+            "Установите пакет вашего дистрибутива (например, libwebkit2gtk-4.1-0 в Debian/Ubuntu, webkit2gtk4.1 в Fedora, libwebkit2gtk-4_1-0 в openSUSE или webkit2gtk-4.1 в Arch) и нажмите «Повторить».\n\n" +
             "Фоновая проверка почты и системный трей продолжают работать.");
+
+    public static string LinuxStartupMissingLibsTitle(string? language = null) =>
+        Pick(language,
+            "Mail Checker cannot start: missing system libraries",
+            "Не удалось запустить Почтовую чекалку: отсутствуют системные библиотеки");
+
+    public static string LinuxStartupMissingLibsBody(string missingList, string installHint, string? language = null) =>
+        Pick(language,
+            $"Mail Checker requires the following Linux desktop libraries that are not installed on this system:\n{missingList}\n\n" +
+            $"Install the missing packages using your distribution's package manager:\n{installHint}\n\n" +
+            "Alternatively, install the native .deb (Debian/Ubuntu) or .rpm (Fedora/openSUSE) package so system dependencies are resolved automatically.",
+            $"Для запуска Почтовой чекалки требуются следующие системные библиотеки Linux, которые не найдены в системе:\n{missingList}\n\n" +
+            $"Установите недостающие пакеты через пакетный менеджер вашего дистрибутива:\n{installHint}\n\n" +
+            "Также можно установить пакет .deb (Debian/Ubuntu) или .rpm (Fedora/openSUSE) — системные зависимости установятся автоматически.");
+
+    public static string LinuxStartupNoDisplayTitle(string? language = null) =>
+        Pick(language,
+            "Mail Checker requires a graphical desktop session",
+            "Почтовой чекалке требуется графическая сессия");
+
+    public static string LinuxStartupNoDisplayBody(string? language = null) =>
+        Pick(language,
+            "Mail Checker requires an active graphical desktop session (X11 or Wayland). Check DISPLAY / WAYLAND_DISPLAY and GTK 3 runtime libraries.",
+            "Для запуска Почтовой чекалки требуется активная графическая сессия (X11 или Wayland). Проверьте переменные DISPLAY / WAYLAND_DISPLAY и установленные библиотеки GTK 3.");
 
     public static string LinuxFallbackMissingDistDescription(string? language = null) =>
         Pick(language,

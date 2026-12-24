@@ -195,6 +195,13 @@ export interface TestNotificationResultDto {
   errorMessage?: string | null;
 }
 
+export interface UiLifecycleStatePayload {
+  hasUnsavedDraft: boolean;
+  hasPasswordInput: boolean;
+  hasOpenDialog: boolean;
+  hasActiveOperation: boolean;
+}
+
 export interface HostResponseMessage<T = unknown> {
   type: "response";
   requestId: string;

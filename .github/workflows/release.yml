@@ -20,6 +20,7 @@ jobs:
     outputs:
       app_version: ${{ steps.version.outputs.app_version }}
       deb_version: ${{ steps.version.outputs.deb_version }}
+      rpm_version: ${{ steps.version.outputs.rpm_version }}
       release_tag: ${{ steps.version.outputs.release_tag }}
       is_prerelease: ${{ steps.version.outputs.is_prerelease }}
       source_date_epoch: ${{ steps.version.outputs.source_date_epoch }}
@@ -119,6 +120,7 @@ jobs:
           const out = [
             `app_version=${effectiveVersion}`,
             `deb_version=${debVersion}`,
+            `rpm_version=${debVersion}`,
             `release_tag=${releaseTag}`,
             `is_prerelease=${isPrerelease}`,
             `source_date_epoch=${sourceDateEpoch}`,
@@ -126,9 +128,18 @@ jobs:
 
           fs.appendFileSync(process.env.GITHUB_OUTPUT, out, "utf8");
           console.log(
-            `Validated version: ${effectiveVersion} (deb: ${debVersion}, tag: '${releaseTag}', prerelease: ${isPrerelease}, epoch: ${sourceDateEpoch})`,
+            `Validated version: ${effectiveVersion} (deb/rpm: ${debVersion}, tag: '${releaseTag}', prerelease: ${isPrerelease}, epoch: ${sourceDateEpoch})`,
           );
           NODE
+
+      - name: Validate CHANGELOG.md section for release tag
+        if: steps.version.outputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          node scripts/extract-release-notes.mjs --tag "${RELEASE_TAG}" >/dev/null
+          echo "Verified CHANGELOG.md section for ${RELEASE_TAG}."
 
   build-windows:
     name: Build, Test, and Smoke-Check Windows x64
@@ -329,11 +340,43 @@ jobs:
           }
           Write-Host ("Generated THIRD_PARTY_NOTICES.md ({0:N1} KB)" -f ($noticesInfo.Length / 1KB))
 
+      - name: Build and smoke-test Windows x64 Inno Setup installer
+        env:
+          APP_VERSION: ${{ needs.validate.outputs.app_version }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          $isccCandidates = @(
+            (Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+          ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+
+          if (-not $isccCandidates) {
+            Write-Host 'Inno Setup 6 not preinstalled on runner; installing via Chocolatey...'
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) {
+              throw "choco install innosetup failed with exit code $LASTEXITCODE"
+            }
+          }
+
+          & .\scripts\windows-package.ps1 `
+            -SourceExe 'publish/windows-release/MailChecker-Standalone.exe' `
+            -NoticesFile 'publish/windows-release/THIRD_PARTY_NOTICES.md' `
+            -OutputDir 'publish/windows-release' `
+            -Version $env:APP_VERSION `
+            -RunInstallSmokeTest
+          if ($LASTEXITCODE -ne 0) {
+            throw "scripts/windows-package.ps1 failed with exit code $LASTEXITCODE"
+          }
+
       - name: Upload Windows release assets for final bundle
         uses: actions/upload-artifact@v4
         with:
           name: release-assets-win-x64
           path: |
+            publish/windows-release/MailChecker-Setup-*-win-x64.exe
             publish/windows-release/MailChecker.exe
             publish/windows-release/MailChecker-Standalone.exe
             publish/windows-release/THIRD_PARTY_NOTICES.md
@@ -341,7 +384,7 @@ jobs:
           retention-days: 1
 
   build-linux:
-    name: Build, Test, and Package Linux x64 (.tar.gz + .deb)
+    name: Build, Test, and Package Linux x64 (.tar.gz + .deb + .rpm)
     needs: validate
     runs-on: ubuntu-latest
     defaults:
@@ -384,10 +427,17 @@ jobs:
           set -euo pipefail
           dotnet test MailChecker.sln -c Release --verbosity normal
 
-      - name: Package reproducible Linux x64 .tar.gz and Debian/Ubuntu amd64 .deb
+      - name: Install RPM packaging and desktop validation tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm desktop-file-utils
+
+      - name: Package reproducible Linux x64 .tar.gz, .deb, and .rpm
         env:
           APP_VERSION: ${{ needs.validate.outputs.app_version }}
           DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
+          RPM_VERSION: ${{ needs.validate.outputs.rpm_version }}
           SOURCE_DATE_EPOCH: ${{ needs.validate.outputs.source_date_epoch }}
         run: |
           set -euo pipefail
@@ -400,11 +450,18 @@ jobs:
 
           TAR_PATH="publish/linux-release/mailchecker-${APP_VERSION}-linux-x64.tar.gz"
           DEB_PATH="publish/linux-release/mailchecker_${DEB_VERSION}_amd64.deb"
+          RPM_PATH="publish/linux-release/mailchecker-${RPM_VERSION}-1.x86_64.rpm"
 
           echo "--- .deb package metadata ---"
           dpkg-deb --info "${DEB_PATH}"
           echo "--- .deb package contents ---"
           dpkg-deb --contents "${DEB_PATH}"
+          echo "--- .rpm package metadata ---"
+          rpm -qpi "${RPM_PATH}"
+          echo "--- .rpm package dependencies ---"
+          rpm -qp --requires "${RPM_PATH}"
+          echo "--- .rpm package contents ---"
+          rpm -qpl "${RPM_PATH}"
           echo "--- .tar.gz archive contents ---"
           tar --numeric-owner -tvzf "${TAR_PATH}"
 
@@ -415,6 +472,7 @@ jobs:
           path: |
             publish/linux-release/mailchecker-*.tar.gz
             publish/linux-release/mailchecker_*.deb
+            publish/linux-release/mailchecker-*.rpm
           if-no-files-found: error
           retention-days: 1
 
@@ -450,20 +508,25 @@ jobs:
         env:
           APP_VERSION: ${{ needs.validate.outputs.app_version }}
           DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
+          RPM_VERSION: ${{ needs.validate.outputs.rpm_version }}
         run: |
           set -euo pipefail
 
           RELEASE_DIR="publish/release"
+          WIN_SETUP_NAME="MailChecker-Setup-${APP_VERSION}-win-x64.exe"
           TAR_NAME="mailchecker-${APP_VERSION}-linux-x64.tar.gz"
           DEB_NAME="mailchecker_${DEB_VERSION}_amd64.deb"
+          RPM_NAME="mailchecker-${RPM_VERSION}-1.x86_64.rpm"
 
           cp LICENSE "${RELEASE_DIR}/LICENSE"
 
           HASHED_ASSETS=(
-            "MailChecker.exe"
+            "${WIN_SETUP_NAME}"
             "MailChecker-Standalone.exe"
+            "MailChecker.exe"
             "${TAR_NAME}"
             "${DEB_NAME}"
+            "${RPM_NAME}"
             "LICENSE"
             "THIRD_PARTY_NOTICES.md"
           )
@@ -496,12 +559,14 @@ jobs:
 
           EXPECTED_ALL="$(printf '%s\n' \
             "LICENSE" \
+            "${WIN_SETUP_NAME}" \
             "MailChecker-Standalone.exe" \
             "MailChecker.exe" \
             "SHA256SUMS" \
             "THIRD_PARTY_NOTICES.md" \
             "${TAR_NAME}" \
             "${DEB_NAME}" \
+            "${RPM_NAME}" \
             | LC_ALL=C sort)"
           ACTUAL_ALL="$(find "${RELEASE_DIR}" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)"
           if [[ "${ACTUAL_ALL}" != "${EXPECTED_ALL}" ]]; then
@@ -519,101 +584,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           APP_VERSION: ${{ needs.validate.outputs.app_version }}
           DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
+          RPM_VERSION: ${{ needs.validate.outputs.rpm_version }}
           RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
           IS_PRERELEASE: ${{ needs.validate.outputs.is_prerelease }}
         run: |
           set -euo pipefail
 
+          WIN_SETUP_NAME="MailChecker-Setup-${APP_VERSION}-win-x64.exe"
           TAR_NAME="mailchecker-${APP_VERSION}-linux-x64.tar.gz"
           DEB_NAME="mailchecker_${DEB_VERSION}_amd64.deb"
+          RPM_NAME="mailchecker-${RPM_VERSION}-1.x86_64.rpm"
           NOTES_PATH="publish/release-notes.md"
 
-          cat > "${NOTES_PATH}" <<'EOF'
-          ## What's new in __APP_VERSION__
-
-          - Review the last 25 connection events for each mailbox, including brief IMAP interruptions and recoveries during the current session.
-          - Pause alerts for one hour or until 08:00 local time. Checks and unread counts continue while alerts are paused.
-          - Open Settings from the gear icon to adjust tray menu size, send a test notification with sound or check for stable releases.
-          - Export mailbox order and preferences to JSON. Import replaces the current configuration after confirmation. Stored passwords are excluded from backups.
-          - Improved IMAP reconnection, settings persistence and Linux tray reliability.
-
-          ## Release Assets
-
-          ### Windows x64
-          - **`MailChecker.exe`** — compact single-file build (*framework-dependent*); requires **.NET 10 Desktop Runtime (x64)** to be installed.
-          - **`MailChecker-Standalone.exe`** — standalone single-file build (*self-contained*); bundles .NET 10 and does not require a separate .NET installation.
-
-          ### Linux x64
-          - **`__DEB_NAME__`** — Debian / Ubuntu (`amd64`) package with self-contained .NET 10 single-file binary (`/usr/bin/mailchecker`), desktop entry, Freedesktop hicolor icons, and declared runtime dependencies.
-          - **`__TAR_NAME__`** — portable self-contained Linux x64 archive with `mailchecker`, optional `./install-user.sh` desktop integration helper, desktop entry template, icons, `README.txt`, `LICENSE`, and Linux `THIRD_PARTY_NOTICES.md`.
-
-          ### Checksums and Legal Notices
-          - **`SHA256SUMS`** — combined SHA-256 checksums for all Windows, Linux, and legal release files.
-          - **`THIRD_PARTY_NOTICES.md`** — full third-party licenses and notices for the Windows binaries (npm, NuGet, WebView2 SDK, and .NET 10). Both Linux packages bundle their own Linux-specific `THIRD_PARTY_NOTICES.md` and `LICENSE` inside the archive/package.
-          - **`LICENSE`** — Mail Checker license (MIT).
-
-          ## Installation and Running
-
-          ### Windows 10/11
-          - Both executables are portable and filename-independent: **`MailChecker-Standalone.exe`** can be run directly under its own filename (or renamed/installed as `%LocalAppData%\Programs\MailChecker\MailChecker.exe`).
-          - When installing from the repository, the install script supports both variants:
-            ```powershell
-            powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker-Standalone.exe
-            ```
-          - Settings and logs are stored separately in `%LocalAppData%\MailChecker`; app passwords are stored only in Windows Credential Manager (`MailChecker:mailbox:*`).
-
-          ### Linux (Debian / Ubuntu and Portable x64)
-          - **Debian / Ubuntu (`amd64`):**
-            ```bash
-            sudo apt install ./__DEB_NAME__
-            ```
-            Then launch **Mail Checker** from the application menu or run `mailchecker`.
-          - **Portable `.tar.gz` (other x64 distributions):**
-            ```bash
-            tar -xzf __TAR_NAME__
-            cd mailchecker-__APP_VERSION__-linux-x64
-            ./mailchecker
-            # Optional user-level desktop menu and icon integration (~/.local):
-            ./install-user.sh
-            ```
-          - Linux runtime libraries (installed automatically by `apt` for `.deb`, or install manually for `.tar.gz`): GTK 3 (`libgtk-3-0t64` / `libgtk-3-0`), WebKit2GTK 4.1 or 4.0 (`libwebkit2gtk-4.1-0`), `libsecret-1-0` with a Freedesktop Secret Service daemon (such as GNOME Keyring or KWallet), and `xdg-utils`.
-          - Settings and logs are stored in XDG directories (`~/.config/mailchecker` and `~/.local/state/mailchecker`); app passwords are stored only in Freedesktop Secret Service with no plaintext fallback.
-
-          ## Verifying Checksums
-
-          - **Windows (PowerShell):**
-            ```powershell
-            Get-FileHash .\MailChecker-Standalone.exe -Algorithm SHA256
-            ```
-          - **Linux:**
-            ```bash
-            sha256sum -c --ignore-missing SHA256SUMS
-            ```
-
-          ## Important Notes
-
-          - **Windows — Microsoft Edge WebView2 Runtime**: not bundled in either Windows executable (only `WebView2Loader.dll` is embedded). Preinstalled on Windows 11 and most Windows 10 systems; if missing, background mail checking and the system tray continue working, and the settings window displays a link to the official Runtime download.
-          - **Windows — Unsigned executables**: the Windows binaries are not digitally signed (Authenticode), so Windows SmartScreen may show a warning on first launch. Verify the checksum before running.
-          - **Linux — System tray**: supports StatusNotifierItem / DBusMenu (KDE Plasma, XFCE, Waybar, GNOME with AppIndicator extension) and X11 `GtkStatusIcon` fallback; on sessions without a system tray (such as stock GNOME without AppIndicator), Mail Checker opens in windowed mode with an in-window **Quit** button.
-          EOF
-
-          node - "${NOTES_PATH}" "${APP_VERSION}" "${TAR_NAME}" "${DEB_NAME}" <<'NODE'
-          const fs = require("node:fs");
-          const [filePath, appVersion, tarName, debName] = process.argv.slice(2);
-          const content = fs
-            .readFileSync(filePath, "utf8")
-            .replaceAll("__APP_VERSION__", appVersion)
-            .replaceAll("__TAR_NAME__", tarName)
-            .replaceAll("__DEB_NAME__", debName);
-          fs.writeFileSync(filePath, content, "utf8");
-          NODE
+          node scripts/extract-release-notes.mjs \
+            --tag "${RELEASE_TAG}" \
+            --output "${NOTES_PATH}"
 
           GH_ARGS=(
             release create "${RELEASE_TAG}"
-            "publish/release/MailChecker.exe"
+            "publish/release/${WIN_SETUP_NAME}"
             "publish/release/MailChecker-Standalone.exe"
+            "publish/release/MailChecker.exe"
             "publish/release/${TAR_NAME}"
             "publish/release/${DEB_NAME}"
+            "publish/release/${RPM_NAME}"
             "publish/release/SHA256SUMS"
             "publish/release/THIRD_PARTY_NOTICES.md"
             "publish/release/LICENSE"

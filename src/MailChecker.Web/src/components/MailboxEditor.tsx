@@ -74,6 +74,7 @@ export type MailboxPaneTab = "settings" | "history";
 
 interface MailboxEditorProps {
   onDirty: (dirty: boolean) => void;
+  onPasswordInputChange?: (hasPassword: boolean) => void;
   presets: readonly ProviderPresetDto[];
   existingMailboxes: readonly MailboxEntryDto[];
   editingEntry: MailboxEntryDto | null;
@@ -179,6 +180,7 @@ function createInitialFormState(
 
 export function MailboxEditor({
   onDirty,
+  onPasswordInputChange,
   presets,
   existingMailboxes,
   editingEntry,
@@ -214,7 +216,19 @@ export function MailboxEditor({
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const baseline = useRef(initial.form);
   const dirty = (Object.keys(form) as (keyof FormState)[]).some(k => form[k] !== baseline.current[k]);
-  useEffect(() => onDirty(dirty), [dirty, onDirty]);
+  const hasPasswordInput = form.password.length > 0;
+  useEffect(() => {
+    onDirty(dirty);
+  }, [dirty, onDirty]);
+  useEffect(() => {
+    onPasswordInputChange?.(hasPasswordInput);
+  }, [hasPasswordInput, onPasswordInputChange]);
+  useEffect(() => {
+    return () => {
+      onDirty(false);
+      onPasswordInputChange?.(false);
+    };
+  }, [onDirty, onPasswordInputChange]);
   useEffect(() => {
     if (isCreating) nameInputRef.current?.select();
   }, [isCreating]);

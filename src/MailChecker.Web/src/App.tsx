@@ -116,6 +116,12 @@ export default function App() {
   const [globalError, setGlobalError] = useState<GlobalErrorState>(null);
   const [pending, setPending] = useState<(() => void) | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [hasPasswordInput, setHasPasswordInput] = useState(false);
+  const [isMovingMailbox, setIsMovingMailbox] = useState(false);
+  const [settingsActivity, setSettingsActivity] = useState({
+    hasOpenDialog: false,
+    hasActiveOperation: false,
+  });
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", settings.skin !== "white");
@@ -562,9 +568,14 @@ export default function App() {
   const handleMoveMailbox = useCallback(
     async (mailboxId: string, targetId: string) => {
       setGlobalError(null);
-      const result = await bridge.moveMailbox(mailboxId, targetId);
-      if (!result.ok && result.error) {
-        setGlobalError({ text: result.error });
+      setIsMovingMailbox(true);
+      try {
+        const result = await bridge.moveMailbox(mailboxId, targetId);
+        if (!result.ok && result.error) {
+          setGlobalError({ text: result.error });
+        }
+      } finally {
+        setIsMovingMailbox(false);
       }
     },
     []
@@ -636,12 +647,52 @@ export default function App() {
     ? `create:${createPresetId}:${createSessionSeq}`
     : `edit:${editingEntry?.config.id ?? "none"}:${saveRevision}`;
 
+  const uiHasUnsavedDraft = showEditor && (dirty || isCreating || hasPasswordInput);
+  const uiHasPasswordInput = showEditor && hasPasswordInput;
+  const uiHasOpenDialog =
+    deleteTarget !== null || pending !== null || settingsActivity.hasOpenDialog;
+  const uiHasActiveOperation =
+    isSaving ||
+    isTesting ||
+    isDeleting ||
+    pauseBusy ||
+    isMovingMailbox ||
+    settingsActivity.hasActiveOperation;
+
+  const lastReportedLifecycleRef = useRef<string>("");
+  useEffect(() => {
+    if (!bootstrapped) {
+      return;
+    }
+
+    const payload = {
+      hasUnsavedDraft: uiHasUnsavedDraft,
+      hasPasswordInput: uiHasPasswordInput,
+      hasOpenDialog: uiHasOpenDialog,
+      hasActiveOperation: uiHasActiveOperation,
+    };
+    const key = `${payload.hasUnsavedDraft ? 1 : 0}${payload.hasPasswordInput ? 1 : 0}${payload.hasOpenDialog ? 1 : 0}${payload.hasActiveOperation ? 1 : 0}`;
+    if (lastReportedLifecycleRef.current === key) {
+      return;
+    }
+
+    lastReportedLifecycleRef.current = key;
+    bridge.reportUiLifecycleState(payload);
+  }, [
+    bootstrapped,
+    uiHasUnsavedDraft,
+    uiHasPasswordInput,
+    uiHasOpenDialog,
+    uiHasActiveOperation,
+  ]);
+
   return (
     <I18nProvider language={language} platform={host.platform}>
       <TooltipProvider delayDuration={300}>
         <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
           <AppHeader
             state={mailState}
+            bootstrapped={bootstrapped}
             settingsOpen={settingsOpen}
             onToggleSettings={bootstrapped ? () => setSettingsOpen(!settingsOpen) : undefined}
             showBackToOverview={!settingsOpen && showEditor && mailboxes.length > 0}
@@ -676,16 +727,22 @@ export default function App() {
               onImported={handleExitEditor}
               trayAvailable={host.trayAvailable}
               onUpdate={(patch) => void handleUpdateGlobalSettings(patch)}
+              onActivityChange={setSettingsActivity}
             />
           )}
 
           {/* Keep the mailbox draft mounted while viewing app settings. */}
           <div className={settingsOpen ? "hidden" : "contents"}>
             {!bootstrapped ? (
-              <main className="flex flex-1 min-h-0 items-center justify-center bg-background">
+              <main
+                role="status"
+                aria-busy="true"
+                aria-label={t.header.loading}
+                className="flex flex-1 min-h-0 items-center justify-center bg-background"
+              >
                 <div className="space-y-2.5 text-center">
-                  <div className="mx-auto h-3 w-36 animate-pulse rounded bg-zinc-800" />
-                  <div className="mx-auto h-2.5 w-52 animate-pulse rounded bg-zinc-900" />
+                  <div className="mx-auto h-3 w-36 animate-pulse rounded bg-muted" />
+                  <div className="mx-auto h-2.5 w-52 animate-pulse rounded bg-muted/60" />
                 </div>
               </main>
             ) : showEmptyState ? (
@@ -721,6 +778,7 @@ export default function App() {
                   <MailboxEditor
                     key={editorResetKey}
                     onDirty={setDirty}
+                    onPasswordInputChange={setHasPasswordInput}
                     presets={presets}
                     existingMailboxes={mailboxes}
                     editingEntry={editingEntry}

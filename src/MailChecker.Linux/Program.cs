@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using MailChecker.Core.Imap;
+using MailChecker.Core.Localization;
 using MailChecker.Core.Security;
 using MailChecker.Core.Services;
 using MailChecker.Core.Storage;
@@ -67,26 +68,57 @@ internal static class Program
 
         using (singleInstance!)
         {
+            var settingsPath = XdgPaths.GetSettingsFilePath();
+            var startupLanguage = LinuxStartupDiagnostics.ResolvePreferredLanguage(settingsPath);
+            var depCheck = LinuxStartupDiagnostics.CheckDependencies();
+            if (depCheck.HasMissingCoreLibraries)
+            {
+                var distro = LinuxStartupDiagnostics.DetectDistroFamily();
+                var (title, body) = LinuxStartupDiagnostics.FormatMissingLibrariesDiagnostic(depCheck, distro, startupLanguage);
+                logger.Error($"Startup blocked due to missing Linux desktop libraries: {string.Join(", ", depCheck.MissingCoreLibraries)}");
+                Console.Error.WriteLine($"{title}\n\n{body}");
+                LinuxStartupDiagnostics.TryShowDesktopError(title, body);
+                return 1;
+            }
+
             try
             {
                 if (GtkNative.gtk_init_check(IntPtr.Zero, IntPtr.Zero) == 0)
                 {
-                    Console.Error.WriteLine(
-                        "MailChecker requires an active graphical desktop session (X11 or Wayland). " +
-                        "Check DISPLAY / WAYLAND_DISPLAY and GTK 3 runtime libraries.");
+                    var title = AppStrings.LinuxStartupNoDisplayTitle(startupLanguage);
+                    var body = AppStrings.LinuxStartupNoDisplayBody(startupLanguage);
+                    logger.Error("GTK initialization failed (no usable X11 or Wayland display).");
+                    Console.Error.WriteLine(body);
+                    LinuxStartupDiagnostics.TryShowDesktopError(title, body);
                     return 1;
                 }
             }
             catch (DllNotFoundException ex)
             {
-                Console.Error.WriteLine($"GTK 3 runtime library (libgtk-3.so.0) is not installed: {ex.Message}");
+                var distro = LinuxStartupDiagnostics.DetectDistroFamily();
+                var fallbackCheck = depCheck.HasMissingCoreLibraries
+                    ? depCheck
+                    : new LinuxDependencyCheckResult(
+                        [GtkNative.LibGtk3],
+                        depCheck.MissingOptionalLibraries);
+                var (title, body) = LinuxStartupDiagnostics.FormatMissingLibrariesDiagnostic(fallbackCheck, distro, startupLanguage);
+                logger.Error($"GTK 3 runtime library load failed: {ex.Message}");
+                Console.Error.WriteLine($"{title}\n\n{body}\n\nDetails: {ex.Message}");
+                LinuxStartupDiagnostics.TryShowDesktopError(title, body);
                 return 1;
+            }
+
+            if (depCheck.MissingOptionalLibraries.Count > 0)
+            {
+                logger.Warn(
+                    $"Optional Linux desktop libraries are missing at startup: {string.Join(", ", depCheck.MissingOptionalLibraries)}. " +
+                    "Background mail checking will continue, while affected UI or keyring features will display guidance.");
             }
 
             AppDomain.CurrentDomain.UnhandledException += (_, e) =>
                 logger.Error("Unhandled domain exception.", e.ExceptionObject as Exception);
 
-            var settingsStore = new JsonSettingsStore(XdgPaths.GetSettingsFilePath(), logger);
+            var settingsStore = new JsonSettingsStore(settingsPath, logger);
             using var credentialStore = new LinuxSecretServiceCredentialStore();
             var autoStartService = new LinuxDesktopAutoStartService();
             var webLauncher = new LinuxWebLauncher();

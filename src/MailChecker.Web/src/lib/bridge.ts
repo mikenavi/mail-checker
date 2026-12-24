@@ -23,6 +23,7 @@ import type {
   TestConnectionRequestPayload,
   TestConnectionResultDto,
   TestNotificationResultDto,
+  UiLifecycleStatePayload,
   UpdateCheckResultDto,
   UpdateGlobalSettingsPayload,
   UpdateGlobalSettingsResultDto,
@@ -289,6 +290,14 @@ class MailCheckerBridge {
 
   public replaceSettings(token: string) {
     return this.request<{ cleanupFailed: boolean }>("replaceSettings", { token });
+  }
+
+  public cancelImport(): void {
+    postRawToHost(JSON.stringify({ type: "cancelImport" }));
+  }
+
+  public reportUiLifecycleState(payload: UiLifecycleStatePayload): void {
+    postRawToHost(JSON.stringify({ type: "uiLifecycleState", payload }));
   }
 
   public async updateGlobalSettings(

@@ -34,6 +34,7 @@ internal sealed class MainForm : Form
     private readonly IAppLogger _logger;
     private readonly EmbeddedWebAssets _assets;
     private readonly WebViewBridge _bridge;
+    private readonly WebViewIdleReleaseController _lifecycle;
     private readonly Icon _appIcon;
 
     private string _language;
@@ -42,6 +43,9 @@ internal sealed class MainForm : Form
     private Panel? _fallbackPanel;
     private int _crashReloadAttempts;
     private DateTimeOffset _lastCrashUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastWebViewReleaseUtc = DateTimeOffset.MinValue;
+    private long _webViewSessionId;
+    private long _activeInitSessionId;
     private bool _allowClose;
     private bool _initializing;
     private bool _coreConfigured;
@@ -66,6 +70,7 @@ internal sealed class MainForm : Form
         _appIcon = IconRenderer.CreateAppWindowIcon();
         _language = AppLanguages.Normalize(initialSettings.Language);
 
+        WebViewIdleReleaseController? lifecycle = null;
         _bridge = new WebViewBridge(
             initialSettings: initialSettings,
             initialState: initialState,
@@ -79,7 +84,14 @@ internal sealed class MainForm : Form
             dispatchToUi: DispatchToUiThread,
             chooseBackupFile: ChooseBackupFile,
             updateChecker: updateChecker,
-            sendTestNotificationAsync: sendTestNotificationAsync);
+            sendTestNotificationAsync: sendTestNotificationAsync,
+            onRetentionStateChanged: () => lifecycle?.NotifyRetentionStateChanged());
+
+        _lifecycle = new WebViewIdleReleaseController(
+            isRetentionActive: () => _bridge.ShouldRetainWebView,
+            onReleaseRequested: OnIdleReleaseRequested,
+            trayAvailable: true);
+        lifecycle = _lifecycle;
 
         SuspendLayout();
 
@@ -99,14 +111,35 @@ internal sealed class MainForm : Form
         MinimumSize = new Size(minW, minH);
         Size = new Size(initW, initH);
 
-        CreateWebViewControl();
-
         ResumeLayout(true);
 
         Load += OnFormLoad;
     }
 
     public void AllowApplicationExit() => _allowClose = true;
+
+    public void ShowAndFocus()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        _lifecycle.OnWindowShown();
+
+        if (!Visible)
+        {
+            Show();
+        }
+
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+
+        Activate();
+        _ = EnsureWebViewActiveAsync();
+    }
 
     public void UpdateLiveState(AggregatedMailState state)
     {
@@ -214,7 +247,7 @@ internal sealed class MainForm : Form
         if (!_allowClose && e.CloseReason == CloseReason.UserClosing)
         {
             e.Cancel = true;
-            Hide();
+            HideToTray();
             return;
         }
 
@@ -226,7 +259,8 @@ internal sealed class MainForm : Form
         if (disposing)
         {
             Load -= OnFormLoad;
-            DetachWebView();
+            _lifecycle.Dispose();
+            DetachWebView(markReleaseTimestamp: false, notifyLifecycleDetached: false);
             _fallbackPanel?.Dispose();
             _fallbackPanel = null;
             _bridge.Dispose();
@@ -238,7 +272,7 @@ internal sealed class MainForm : Form
 
     private void CreateWebViewControl()
     {
-        DetachWebView();
+        DetachWebView(markReleaseTimestamp: false, notifyLifecycleDetached: false, advanceSession: false);
 
         _webView = new WebView2
         {
@@ -248,16 +282,35 @@ internal sealed class MainForm : Form
 
         Controls.Add(_webView);
         _webView.BringToFront();
+        _lifecycle.OnWebViewAttached();
     }
 
-    private void DetachWebView()
+    private void DetachWebView(
+        bool markReleaseTimestamp = false,
+        bool notifyLifecycleDetached = true,
+        bool advanceSession = true)
     {
+        if (advanceSession)
+        {
+            Interlocked.Increment(ref _webViewSessionId);
+        }
+
         _coreConfigured = false;
+        if (notifyLifecycleDetached)
+        {
+            _lifecycle.OnWebViewDetached();
+        }
+
         _bridge.ResetUiReady();
 
         if (_webView is null)
         {
             return;
+        }
+
+        if (markReleaseTimestamp)
+        {
+            _lastWebViewReleaseUtc = DateTimeOffset.UtcNow;
         }
 
         try
@@ -285,19 +338,47 @@ internal sealed class MainForm : Form
         _webView = null;
     }
 
-    private async void OnFormLoad(object? sender, EventArgs e)
+    private void OnFormLoad(object? sender, EventArgs e)
     {
-        await InitializeWebViewAsync();
+        if (Visible && !IsDisposed)
+        {
+            _lifecycle.OnWindowShown();
+            _ = EnsureWebViewActiveAsync();
+        }
     }
+
+    private bool HasActiveInitialization() =>
+        _initializing && Volatile.Read(ref _webViewSessionId) == _activeInitSessionId;
+
+    private Task EnsureWebViewActiveAsync()
+    {
+        if (IsDisposed || !Visible)
+        {
+            return Task.CompletedTask;
+        }
+
+        if (HasActiveInitialization() || (_webView is not null && !_webView.IsDisposed && _coreConfigured))
+        {
+            return Task.CompletedTask;
+        }
+
+        return InitializeWebViewAsync();
+    }
+
+    private bool IsSessionStale(long sessionId) =>
+        IsDisposed || Volatile.Read(ref _webViewSessionId) != sessionId;
 
     private async Task InitializeWebViewAsync()
     {
-        if (_initializing || IsDisposed)
+        if (HasActiveInitialization() || IsDisposed)
         {
             return;
         }
 
         _initializing = true;
+        var sessionId = Interlocked.Increment(ref _webViewSessionId);
+        _activeInitSessionId = sessionId;
+
         try
         {
             HideFallbackPanel();
@@ -309,57 +390,124 @@ internal sealed class MainForm : Form
                 return;
             }
 
-            if (!_coreConfigured || _webView is null || _webView.IsDisposed)
-            {
-                CreateWebViewControl();
-            }
-
             var userDataFolder = GetWebViewUserDataFolder();
             Directory.CreateDirectory(userDataFolder);
 
-            var environment = await CoreWebView2Environment.CreateAsync(
-                browserExecutableFolder: null,
-                userDataFolder: userDataFolder,
-                options: null);
-
-            if (IsDisposed || _webView is null || _webView.IsDisposed)
+            var retriedAfterRecentRelease = false;
+            while (true)
             {
-                return;
+                if (IsSessionStale(sessionId))
+                {
+                    return;
+                }
+
+                if (!_coreConfigured || _webView is null || _webView.IsDisposed)
+                {
+                    CreateWebViewControl();
+                }
+
+                var webView = _webView;
+                if (webView is null || webView.IsDisposed)
+                {
+                    return;
+                }
+
+                try
+                {
+                    var environment = await CoreWebView2Environment.CreateAsync(
+                        browserExecutableFolder: null,
+                        userDataFolder: userDataFolder,
+                        options: null);
+
+                    if (IsSessionStale(sessionId) || !ReferenceEquals(_webView, webView) || webView.IsDisposed)
+                    {
+                        return;
+                    }
+
+                    await webView.EnsureCoreWebView2Async(environment);
+
+                    if (IsSessionStale(sessionId) || !ReferenceEquals(_webView, webView) || webView.IsDisposed || webView.CoreWebView2 is null)
+                    {
+                        return;
+                    }
+
+                    var core = webView.CoreWebView2;
+                    if (!_coreConfigured)
+                    {
+                        ConfigureCoreWebView2(core);
+                        _coreConfigured = true;
+                    }
+
+                    _crashReloadAttempts = 0;
+                    _lastCrashUtc = DateTimeOffset.MinValue;
+                    webView.Visible = true;
+                    core.Navigate(EmbeddedWebAssets.EntryUrl);
+                    return;
+                }
+                catch (WebView2RuntimeNotFoundException)
+                {
+                    throw;
+                }
+                catch (Exception) when (
+                    !IsSessionStale(sessionId) &&
+                    !retriedAfterRecentRelease &&
+                    DateTimeOffset.UtcNow - _lastWebViewReleaseUtc < TimeSpan.FromSeconds(5))
+                {
+                    // Previous WebView2 browser process may still be finishing graceful shutdown on this userDataFolder.
+                    retriedAfterRecentRelease = true;
+                    DetachWebView(markReleaseTimestamp: false, notifyLifecycleDetached: true, advanceSession: false);
+                    await Task.Delay(350);
+                }
             }
-
-            await _webView.EnsureCoreWebView2Async(environment);
-
-            if (IsDisposed || _webView is null || _webView.IsDisposed || _webView.CoreWebView2 is null)
-            {
-                return;
-            }
-
-            var core = _webView.CoreWebView2;
-            if (!_coreConfigured)
-            {
-                ConfigureCoreWebView2(core);
-                _coreConfigured = true;
-            }
-
-            _crashReloadAttempts = 0;
-            _lastCrashUtc = DateTimeOffset.MinValue;
-            _webView.Visible = true;
-            core.Navigate(EmbeddedWebAssets.EntryUrl);
         }
         catch (WebView2RuntimeNotFoundException ex)
         {
+            if (IsSessionStale(sessionId))
+            {
+                return;
+            }
+
             _logger.Warn($"Microsoft Edge WebView2 Runtime не установлен: {ex.Message}");
+            DetachWebView(markReleaseTimestamp: false, notifyLifecycleDetached: true, advanceSession: false);
             ShowFallbackPanel(FallbackKind.RuntimeNotFound);
         }
         catch (Exception ex)
         {
+            if (IsSessionStale(sessionId))
+            {
+                return;
+            }
+
             _logger.Error("Не удалось инициализировать WebView2.", ex);
+            DetachWebView(markReleaseTimestamp: false, notifyLifecycleDetached: true, advanceSession: false);
             ShowFallbackPanel(FallbackKind.InitFailed);
         }
         finally
         {
-            _initializing = false;
+            if (_activeInitSessionId == sessionId)
+            {
+                _initializing = false;
+            }
         }
+    }
+
+    private void OnIdleReleaseRequested(long releaseToken)
+    {
+        DispatchToUiThread(() =>
+        {
+            if (IsDisposed || _allowClose || Visible)
+            {
+                return;
+            }
+
+            if (!_lifecycle.TryConsumeRelease(releaseToken))
+            {
+                return;
+            }
+
+            DetachWebView(markReleaseTimestamp: true, notifyLifecycleDetached: false);
+            _logger.Info("WebView2 освобождён после скрытия окна настроек в трей.");
+        });
     }
 
     private void ConfigureCoreWebView2(CoreWebView2 core)
@@ -422,7 +570,7 @@ internal sealed class MainForm : Form
 
     private void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
-        if (_webView?.CoreWebView2 is not { } core)
+        if (IsDisposed || _webView?.CoreWebView2 is not { } core || !ReferenceEquals(core, sender))
         {
             return;
         }
@@ -550,7 +698,7 @@ internal sealed class MainForm : Form
 
     private async void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
-        if (IsDisposed)
+        if (IsDisposed || _webView?.CoreWebView2 is not { } core || !ReferenceEquals(core, sender))
         {
             return;
         }
@@ -588,9 +736,14 @@ internal sealed class MainForm : Form
 
     private void PostJsonToWebView(string json)
     {
+        var sessionId = Volatile.Read(ref _webViewSessionId);
         DispatchToUiThread(() =>
         {
-            if (IsDisposed || _webView is null || _webView.IsDisposed || _webView.CoreWebView2 is null)
+            if (IsDisposed ||
+                Volatile.Read(ref _webViewSessionId) != sessionId ||
+                _webView is null ||
+                _webView.IsDisposed ||
+                _webView.CoreWebView2 is null)
             {
                 return;
             }
@@ -633,15 +786,27 @@ internal sealed class MainForm : Form
         }
     }
 
+    private void HideToTray()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        if (Visible)
+        {
+            Hide();
+        }
+
+        if (!_allowClose)
+        {
+            _lifecycle.OnWindowHiddenToTray();
+        }
+    }
+
     private void HideWindowToTray()
     {
-        DispatchToUiThread(() =>
-        {
-            if (!IsDisposed)
-            {
-                Hide();
-            }
-        });
+        DispatchToUiThread(HideToTray);
     }
 
     private void ShowFallbackPanel(FallbackKind kind)

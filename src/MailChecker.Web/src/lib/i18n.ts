@@ -54,6 +54,7 @@ export function pluralizeRu(
 export interface Translations {
   appName: string;
   header: {
+    loading: string;
     noActiveMailboxes: string;
     unreadCount: (count: number) => string;
     errorsShort: (count: number) => string;
@@ -322,6 +323,7 @@ export interface Translations {
 const EN_TRANSLATIONS: Translations = {
   appName: "Mail Checker",
   header: {
+    loading: "Loading…",
     noActiveMailboxes: "No active mailboxes",
     unreadCount: (count) => `${count} unread`,
     errorsShort: (count) => `· ${count} err.`,
@@ -630,6 +632,7 @@ const EN_TRANSLATIONS: Translations = {
 const RU_TRANSLATIONS: Translations = {
   appName: "Почтовая чекалка",
   header: {
+    loading: "Загрузка…",
     noActiveMailboxes: "Нет активных ящиков",
     unreadCount: (count) =>
       `${count} ${pluralizeRu(count, "непрочитанное", "непрочитанных", "непрочитанных")}`,

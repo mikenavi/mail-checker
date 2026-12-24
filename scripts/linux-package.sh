@@ -17,6 +17,7 @@ NOTICES_FILE=""
 DOTNET_ROOT_ARG=""
 SOURCE_DATE_EPOCH_ARG=""
 SKIP_SMOKE_TEST="false"
+SKIP_RPM="false"
 
 usage() {
     cat <<'EOF'
@@ -24,9 +25,10 @@ Usage: ./scripts/linux-package.sh [options]
 
 Builds (or reuses) the self-contained single-file Linux x64 Mail Checker binary and
 creates reproducible Linux release packages:
-  - mailchecker-<version>-linux-x64.tar.gz   (portable self-contained archive)
-  - mailchecker_<deb-version>_amd64.deb      (Debian/Ubuntu amd64 package)
-  - SHA256SUMS.linux                         (SHA-256 checksums for Linux packages)
+  - mailchecker-<version>-linux-x64.tar.gz       (portable self-contained archive)
+  - mailchecker_<deb-version>_amd64.deb          (Debian/Ubuntu amd64 package)
+  - mailchecker-<rpm-version>-1.x86_64.rpm       (Fedora/RHEL/openSUSE x86_64 package)
+  - SHA256SUMS.linux                             (SHA-256 checksums for Linux packages)
 
 Options:
   --output-dir <dir>         Directory for packaged release files (default: publish/linux-release).
@@ -39,6 +41,7 @@ Options:
   --dotnet-root <dir>        Explicit .NET 10 SDK root (for dotnet lookup and notice generation).
   --source-date-epoch <sec>  Unix timestamp for reproducible archive/package mtimes
                              (default: $SOURCE_DATE_EPOCH or HEAD git commit timestamp).
+  --skip-rpm                 Skip building the .rpm package (for local dev machines without rpmbuild).
   --skip-smoke-test          Skip running headless 'mailchecker --exit' smoke checks.
   -h, --help                 Show this help message.
 
@@ -107,6 +110,10 @@ while [[ $# -gt 0 ]]; do
             SOURCE_DATE_EPOCH_ARG="$2"
             shift 2
             ;;
+        --skip-rpm)
+            SKIP_RPM="true"
+            shift
+            ;;
         --skip-smoke-test)
             SKIP_SMOKE_TEST="true"
             shift
@@ -147,6 +154,15 @@ for cmd in tar gzip dpkg-deb sha256sum md5sum ar; do
         exit 1
     fi
 done
+
+if [[ "${SKIP_RPM}" == "false" ]]; then
+    for cmd in rpmbuild rpm rpm2cpio cpio; do
+        if ! command -v "${cmd}" >/dev/null 2>&1; then
+            echo "Error: required RPM packaging tool '${cmd}' is not installed. Install 'rpm' (Debian/Ubuntu: sudo apt install rpm; Fedora: sudo dnf install rpm-build) or pass --skip-rpm for local .tar.gz/.deb-only builds." >&2
+            exit 1
+        fi
+    done
+fi
 
 if [[ -n "${DOTNET_ROOT_ARG}" ]]; then
     export DOTNET_ROOT="$(cd -- "${DOTNET_ROOT_ARG}" && pwd)"
@@ -238,16 +254,20 @@ mapfile -t VERSION_INFO <<< "${VERSION_OUTPUT}"
 
 APP_VERSION="${VERSION_INFO[0]}"
 DEB_VERSION="${VERSION_INFO[1]}"
+RPM_VERSION="${DEB_VERSION}"
+RPM_RELEASE="1"
 
 TAR_ROOT_NAME="mailchecker-${APP_VERSION}-linux-x64"
 TAR_NAME="${TAR_ROOT_NAME}.tar.gz"
 DEB_NAME="mailchecker_${DEB_VERSION}_amd64.deb"
+RPM_NAME="mailchecker-${RPM_VERSION}-${RPM_RELEASE}.x86_64.rpm"
 CHECKSUMS_NAME="SHA256SUMS.linux"
 
 mkdir -p "${OUTPUT_DIR}"
 OUTPUT_DIR="$(cd -- "${OUTPUT_DIR}" && pwd)"
 TAR_OUTPUT_PATH="${OUTPUT_DIR}/${TAR_NAME}"
 DEB_OUTPUT_PATH="${OUTPUT_DIR}/${DEB_NAME}"
+RPM_OUTPUT_PATH="${OUTPUT_DIR}/${RPM_NAME}"
 CHECKSUMS_OUTPUT_PATH="${OUTPUT_DIR}/${CHECKSUMS_NAME}"
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mailchecker-linux-package.XXXXXX")"
@@ -256,7 +276,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "==> Packaging Mail Checker ${APP_VERSION} (Debian version ${DEB_VERSION}, SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH})"
+echo "==> Packaging Mail Checker ${APP_VERSION} (Debian ${DEB_VERSION}, RPM ${RPM_VERSION}-${RPM_RELEASE}, SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH})"
 
 # 1. Build or validate the self-contained single-file linux-x64 binary.
 if [[ -n "${BINARY_PATH}" ]]; then
@@ -322,6 +342,9 @@ if (!isElf || elfClass !== 2 || elfData !== 1 || machine !== 0x3e) {
 }
 console.log(`Verified ELF64 x86-64 binary (${(st.size / (1024 * 1024)).toFixed(2)} MiB): ${binPath}`);
 NODE
+
+SOURCE_BIN_SHA256="$(sha256sum "${RESOLVED_BIN}" | awk '{print $1}')"
+echo "Source single-file binary SHA-256: ${SOURCE_BIN_SHA256}"
 
 # 2. Headless smoke-test (--exit) in isolated XDG runtime dirs so active user instances are untouched.
 run_smoke_test() {
@@ -459,6 +482,8 @@ Install runtime packages on common distributions:
     sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 libsecret-1-0 xdg-utils gnome-keyring
   Fedora:
     sudo dnf install gtk3 webkit2gtk4.1 libsecret xdg-utils
+  openSUSE:
+    sudo zypper install libgtk-3-0 libwebkit2gtk-4_1-0 libsecret-1-0 xdg-utils
   Arch Linux:
     sudo pacman -S gtk3 webkit2gtk-4.1 libsecret xdg-utils
 
@@ -530,6 +555,56 @@ Legal Notices & Source
 ----------------------
 - Mail Checker license: /usr/share/doc/mailchecker/LICENSE (MIT)
 - Debian copyright:     /usr/share/doc/mailchecker/copyright
+- Third-party notices:  /usr/share/doc/mailchecker/THIRD_PARTY_NOTICES.md
+- Repository & guide:   https://github.com/mikenavi/mail-checker
+EOF
+
+RPM_README="${WORK_DIR}/README-rpm.txt"
+cat > "${RPM_README}" <<EOF
+Mail Checker ${APP_VERSION} — Fedora / RPM x86_64 Package
+========================================================
+
+Mail Checker monitors multiple IMAP accounts (Gmail, Yandex Mail, Mail.ru,
+Rambler, and custom IMAP servers) from the Linux system tray over IMAP TLS/IDLE
+without keeping a browser open.
+
+Launching Mail Checker
+----------------------
+- Open "Mail Checker" from your desktop application menu, or
+- Run "mailchecker" from a terminal.
+
+Command-Line Options
+--------------------
+  mailchecker --minimized    Start in the background without opening the settings window.
+  mailchecker --exit         Gracefully shut down a running Mail Checker instance.
+
+Installed Files
+---------------
+- /usr/bin/mailchecker
+- /usr/share/applications/mailchecker.desktop
+- /usr/share/icons/hicolor/{scalable,16x16..256x256}/apps/mailchecker.{svg,png}
+- /usr/share/doc/mailchecker/{LICENSE,THIRD_PARTY_NOTICES.md,README.txt}
+
+Data, Security, and System Tray Notes
+-------------------------------------
+- Settings (no passwords): \${XDG_CONFIG_HOME:-~/.config}/mailchecker/settings.json
+- Logs (scrubbed):         \${XDG_STATE_HOME:-~/.local/state}/mailchecker/logs/mailchecker.log
+- Autostart entry:         \${XDG_CONFIG_HOME:-~/.config}/autostart/mailchecker.desktop
+- App passwords are stored only in Freedesktop Secret Service (libsecret-1, e.g.
+  GNOME Keyring or KWallet) with no plaintext fallback.
+- On stock GNOME without an AppIndicator extension, Mail Checker automatically
+  switches to windowed mode with an in-window Quit button.
+
+Updating and Removing
+---------------------
+- Upgrade with a newer .rpm package:
+    sudo dnf install ./mailchecker-<version>-1.x86_64.rpm
+- Remove the package (user settings, logs, and keyring passwords are preserved):
+    sudo dnf remove mailchecker
+
+Legal Notices & Source
+----------------------
+- Mail Checker license: /usr/share/doc/mailchecker/LICENSE (MIT)
 - Third-party notices:  /usr/share/doc/mailchecker/THIRD_PARTY_NOTICES.md
 - Repository & guide:   https://github.com/mikenavi/mail-checker
 EOF
@@ -748,6 +823,26 @@ echo "    Logs:          ${XDG_STATE_HOME:-${HOME}/.local/state}/mailchecker/log
 if [[ ":${PATH}:" != *":${USER_BIN_DIR}:"* ]]; then
     echo "    Note: add ${USER_BIN_DIR} to PATH to run 'mailchecker' directly from a shell."
 fi
+
+if command -v ldconfig >/dev/null 2>&1; then
+    ld_cache="$(ldconfig -p 2>/dev/null || true)"
+    missing_libs=()
+    grep -Fq -- "libgtk-3.so.0" <<< "${ld_cache}" || missing_libs+=("libgtk-3.so.0")
+    if ! grep -Fq -- "libwebkit2gtk-4.1.so.0" <<< "${ld_cache}" && ! grep -Fq -- "libwebkit2gtk-4.0.so.37" <<< "${ld_cache}"; then
+        missing_libs+=("libwebkit2gtk-4.1.so.0 / libwebkit2gtk-4.0.so.37")
+    fi
+    grep -Fq -- "libsecret-1.so.0" <<< "${ld_cache}" || missing_libs+=("libsecret-1.so.0")
+    if [[ "${#missing_libs[@]}" -gt 0 ]]; then
+        echo ""
+        echo "Warning: some Linux desktop runtime libraries were not detected: ${missing_libs[*]}"
+        echo "Install them with your distribution package manager if Mail Checker cannot open:"
+        echo "  Debian/Ubuntu (24.04+): sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 libsecret-1-0 xdg-utils"
+        echo "  Debian/Ubuntu (22.04):  sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 libsecret-1-0 xdg-utils"
+        echo "  Fedora:                 sudo dnf install gtk3 webkit2gtk4.1 libsecret xdg-utils"
+        echo "  openSUSE:               sudo zypper install libgtk-3-0 libwebkit2gtk-4_1-0 libsecret-1-0 xdg-utils"
+        echo "  Arch Linux:             sudo pacman -S gtk3 webkit2gtk-4.1 libsecret xdg-utils"
+    fi
+fi
 EOF
 
 # 6. Build reproducible portable .tar.gz archive.
@@ -911,7 +1006,7 @@ Architecture: amd64
 Installed-Size: ${INSTALLED_SIZE_KIB}
 Maintainer: mikenavi <4928270+mikenavi@users.noreply.github.com>
 Homepage: https://github.com/mikenavi/mail-checker
-Depends: libc6 (>= 2.27), libgcc-s1 | libgcc1, libstdc++6, zlib1g, libssl3t64 | libssl3 | libssl1.1, ca-certificates, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libsecret-1-0, xdg-utils, hicolor-icon-theme
+Depends: libc6 (>= 2.27), libgcc-s1 | libgcc1, libstdc++6, zlib1g, libssl3t64 | libssl3 | libssl1.1, ca-certificates, libglib2.0-0t64 | libglib2.0-0, libgdk-pixbuf-2.0-0 | libgdk-pixbuf2.0-0, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37, libsecret-1-0, xdg-utils, hicolor-icon-theme
 Recommends: dbus-user-session | default-dbus-session-bus | dbus-session-bus, gnome-keyring | libkf6wallet-bin | libkf5wallet-bin | kwalletmanager | keepassxc
 Suggests: gnome-session-canberra | pipewire-bin | pulseaudio-utils | alsa-utils, gnome-shell-extension-appindicator
 Description: System tray IMAP mail checker for Gmail, Yandex, Mail.ru, and custom servers
@@ -974,7 +1069,150 @@ dpkg-deb \
     -Zxz \
     --build "${DEB_ROOT}" "${DEB_OUTPUT_PATH}"
 
-# 8. Verify both produced packages thoroughly.
+# 7b. Build reproducible RPM x86_64 package without stripping the .NET single-file bundle.
+if [[ "${SKIP_RPM}" == "false" ]]; then
+    echo "==> Building reproducible RPM package: ${RPM_NAME}"
+    RPM_TOPDIR="${WORK_DIR}/rpmbuild"
+    RPM_STAGE_ROOT="${WORK_DIR}/rpm-stage"
+    mkdir -p \
+        "${RPM_TOPDIR}/BUILD" \
+        "${RPM_TOPDIR}/BUILDROOT" \
+        "${RPM_TOPDIR}/RPMS" \
+        "${RPM_TOPDIR}/SOURCES" \
+        "${RPM_TOPDIR}/SPECS" \
+        "${RPM_TOPDIR}/SRPMS" \
+        "${RPM_STAGE_ROOT}/usr/bin" \
+        "${RPM_STAGE_ROOT}/usr/share/applications" \
+        "${RPM_STAGE_ROOT}/usr/share/icons/hicolor" \
+        "${RPM_STAGE_ROOT}/usr/share/doc/mailchecker"
+
+    install -m 0755 "${RESOLVED_BIN}" "${RPM_STAGE_ROOT}/usr/bin/mailchecker"
+    install -m 0644 "${RPM_README}" "${RPM_STAGE_ROOT}/usr/share/doc/mailchecker/README.txt"
+    install -m 0644 "${REPO_ROOT}/LICENSE" "${RPM_STAGE_ROOT}/usr/share/doc/mailchecker/LICENSE"
+    install -m 0644 "${STAGED_NOTICES}" "${RPM_STAGE_ROOT}/usr/share/doc/mailchecker/THIRD_PARTY_NOTICES.md"
+    install -m 0644 "${DEB_ROOT}/usr/share/applications/mailchecker.desktop" "${RPM_STAGE_ROOT}/usr/share/applications/mailchecker.desktop"
+    cp -R "${ICONS_DIR}/." "${RPM_STAGE_ROOT}/usr/share/icons/hicolor/"
+
+    find "${RPM_STAGE_ROOT}" -type d -exec chmod 0755 {} +
+    find "${RPM_STAGE_ROOT}" -type f -exec chmod 0644 {} +
+    chmod 0755 "${RPM_STAGE_ROOT}/usr/bin/mailchecker"
+    find "${RPM_STAGE_ROOT}" -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
+
+    RPM_SPEC="${RPM_TOPDIR}/SPECS/mailchecker.spec"
+    cat > "${RPM_SPEC}" <<EOF
+# Disable debuginfo and ALL binary strip/brp post-processing hooks so rpmbuild
+# never strips or truncates the appended .NET PublishSingleFile bundle.
+%global debug_package %{nil}
+%global _enable_debug_packages 0
+%global __os_install_post %{nil}
+%global __strip /bin/true
+%global __objdump /bin/true
+%global __brp_strip %{nil}
+%global __brp_strip_comment_note %{nil}
+%global __brp_strip_static_archive %{nil}
+%global __brp_check_rpaths %{nil}
+%global _build_id_links none
+%global _binary_payload w2.xzdio
+
+Name: mailchecker
+Version: ${RPM_VERSION}
+Release: ${RPM_RELEASE}
+Summary: System tray IMAP mail checker for Gmail, Yandex, Mail.ru, and custom servers
+License: MIT
+URL: https://github.com/mikenavi/mail-checker
+AutoReqProv: no
+Requires: libc.so.6()(64bit)
+Requires: libc.so.6(GLIBC_2.27)(64bit)
+Requires: libgcc_s.so.1()(64bit)
+Requires: libstdc++.so.6()(64bit)
+Requires: libz.so.1()(64bit)
+Requires: (libssl.so.3()(64bit) or libssl.so.1.1()(64bit))
+Requires: ca-certificates
+Requires: libglib-2.0.so.0()(64bit)
+Requires: libgobject-2.0.so.0()(64bit)
+Requires: libgio-2.0.so.0()(64bit)
+Requires: libgdk_pixbuf-2.0.so.0()(64bit)
+Requires: libgtk-3.so.0()(64bit)
+Requires: libgdk-3.so.0()(64bit)
+Requires: (libwebkit2gtk-4.1.so.0()(64bit) or libwebkit2gtk-4.0.so.37()(64bit))
+Requires: (libjavascriptcoregtk-4.1.so.0()(64bit) or libjavascriptcoregtk-4.0.so.18()(64bit))
+Requires: libsecret-1.so.0()(64bit)
+Requires: xdg-utils
+Requires: hicolor-icon-theme
+Recommends: (gnome-keyring or kf6-kwallet or kf5-kwallet or keepassxc)
+Suggests: (libcanberra-gtk3 or pipewire-utils or pulseaudio-utils or alsa-utils)
+
+%description
+Mail Checker monitors multiple IMAP accounts over TLS (IMAP IDLE with polling
+fallback) from the Linux system tray without needing a browser open.
+
+Features a native GTK 3 + WebKit2GTK settings window, StatusNotifierItem /
+DBusMenu tray integration (with X11 fallback and trayless windowed fallback),
+Freedesktop Secret Service credential storage (no plaintext password fallback),
+and English / Russian localization.
+
+%install
+rm -rf %{buildroot}
+mkdir -p %{buildroot}
+cp -a "${RPM_STAGE_ROOT}/." %{buildroot}/
+find %{buildroot} -exec touch -h -d "@${SOURCE_DATE_EPOCH}" {} +
+
+%post
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || :
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || :
+fi
+
+%postun
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database -q /usr/share/applications || :
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || :
+fi
+
+%files
+%attr(0755,root,root) /usr/bin/mailchecker
+%attr(0644,root,root) /usr/share/applications/mailchecker.desktop
+%attr(0644,root,root) /usr/share/icons/hicolor/scalable/apps/mailchecker.svg
+%attr(0644,root,root) /usr/share/icons/hicolor/16x16/apps/mailchecker.png
+%attr(0644,root,root) /usr/share/icons/hicolor/24x24/apps/mailchecker.png
+%attr(0644,root,root) /usr/share/icons/hicolor/32x32/apps/mailchecker.png
+%attr(0644,root,root) /usr/share/icons/hicolor/48x48/apps/mailchecker.png
+%attr(0644,root,root) /usr/share/icons/hicolor/64x64/apps/mailchecker.png
+%attr(0644,root,root) /usr/share/icons/hicolor/96x96/apps/mailchecker.png
+%attr(0644,root,root) /usr/share/icons/hicolor/128x128/apps/mailchecker.png
+%attr(0644,root,root) /usr/share/icons/hicolor/256x256/apps/mailchecker.png
+%dir %attr(0755,root,root) /usr/share/doc/mailchecker
+%attr(0644,root,root) /usr/share/doc/mailchecker/README.txt
+%attr(0644,root,root) /usr/share/doc/mailchecker/LICENSE
+%attr(0644,root,root) /usr/share/doc/mailchecker/THIRD_PARTY_NOTICES.md
+EOF
+
+    rpmbuild -bb \
+        --target x86_64 \
+        --define "_topdir ${RPM_TOPDIR}" \
+        --define "_rpmdir ${RPM_TOPDIR}/RPMS" \
+        --define "_rpmfilename %%{NAME}-%%{VERSION}-%%{RELEASE}.%%{ARCH}.rpm" \
+        --define "_buildhost reproducible" \
+        --define "clamp_mtime_to_source_date_epoch 1" \
+        --define "use_source_date_epoch_as_buildtime 1" \
+        "${RPM_SPEC}"
+
+    BUILT_RPM="${RPM_TOPDIR}/RPMS/${RPM_NAME}"
+    if [[ ! -f "${BUILT_RPM}" && -f "${RPM_TOPDIR}/RPMS/x86_64/${RPM_NAME}" ]]; then
+        BUILT_RPM="${RPM_TOPDIR}/RPMS/x86_64/${RPM_NAME}"
+    fi
+    if [[ ! -f "${BUILT_RPM}" ]]; then
+        echo "Error: expected RPM package was not produced at ${BUILT_RPM}." >&2
+        exit 1
+    fi
+    cp "${BUILT_RPM}" "${RPM_OUTPUT_PATH}"
+fi
+
+# 8. Verify produced packages thoroughly (metadata, permissions, byte-for-byte binary integrity, smoke tests).
 echo "==> Verifying produced packages..."
 
 TAR_LISTING="$(tar --numeric-owner -tvzf "${TAR_OUTPUT_PATH}")"
@@ -1003,6 +1241,15 @@ for exec_path in "${TAR_ROOT_NAME}/mailchecker" "${TAR_ROOT_NAME}/install-user.s
     fi
 done
 
+TAR_VERIFY_DIR="${WORK_DIR}/tar-verify"
+mkdir -p "${TAR_VERIFY_DIR}"
+tar -xzf "${TAR_OUTPUT_PATH}" -C "${TAR_VERIFY_DIR}" "${TAR_ROOT_NAME}/mailchecker"
+TAR_BIN_SHA256="$(sha256sum "${TAR_VERIFY_DIR}/${TAR_ROOT_NAME}/mailchecker" | awk '{print $1}')"
+if [[ "${TAR_BIN_SHA256}" != "${SOURCE_BIN_SHA256}" ]]; then
+    echo "Error: tar.gz binary SHA-256 mismatch (${TAR_BIN_SHA256} != ${SOURCE_BIN_SHA256})." >&2
+    exit 1
+fi
+
 AR_MEMBERS="$(ar t "${DEB_OUTPUT_PATH}")"
 for member in debian-binary control.tar.xz data.tar.xz; do
     if ! grep -Fxq -- "${member}" <<< "${AR_MEMBERS}"; then
@@ -1020,7 +1267,18 @@ if [[ "${DEB_PKG_NAME}" != "mailchecker" || "${DEB_PKG_VER}" != "${DEB_VERSION}"
     echo "Error: unexpected .deb metadata: Package='${DEB_PKG_NAME}', Version='${DEB_PKG_VER}', Architecture='${DEB_PKG_ARCH}'." >&2
     exit 1
 fi
-for dep_token in "libc6" "libssl3t64 | libssl3 | libssl1.1" "ca-certificates" "libgtk-3-0t64 | libgtk-3-0" "libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37" "libsecret-1-0" "xdg-utils"; do
+for dep_token in \
+    "libc6 (>= 2.27)" \
+    "libssl3t64 | libssl3 | libssl1.1" \
+    "ca-certificates" \
+    "libglib2.0-0t64 | libglib2.0-0" \
+    "libgdk-pixbuf-2.0-0 | libgdk-pixbuf2.0-0" \
+    "libgtk-3-0t64 | libgtk-3-0" \
+    "libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37" \
+    "libsecret-1-0" \
+    "xdg-utils" \
+    "hicolor-icon-theme"
+do
     if ! grep -Fq -- "${dep_token}" <<< "${DEB_PKG_DEPS}"; then
         echo "Error: expected dependency '${dep_token}' missing from .deb Depends: ${DEB_PKG_DEPS}" >&2
         exit 1
@@ -1055,6 +1313,12 @@ DEB_VERIFY_DIR="${WORK_DIR}/deb-verify"
 mkdir -p "${DEB_VERIFY_DIR}"
 dpkg-deb -x "${DEB_OUTPUT_PATH}" "${DEB_VERIFY_DIR}"
 
+DEB_BIN_SHA256="$(sha256sum "${DEB_VERIFY_DIR}/usr/bin/mailchecker" | awk '{print $1}')"
+if [[ "${DEB_BIN_SHA256}" != "${SOURCE_BIN_SHA256}" ]]; then
+    echo "Error: .deb /usr/bin/mailchecker SHA-256 mismatch (${DEB_BIN_SHA256} != ${SOURCE_BIN_SHA256})." >&2
+    exit 1
+fi
+
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "${DEB_VERIFY_DIR}/usr/share/applications/mailchecker.desktop"
     desktop-file-validate "${TAR_STAGE_ROOT}/share/applications/mailchecker.desktop"
@@ -1064,10 +1328,96 @@ if [[ "${SKIP_SMOKE_TEST}" == "false" ]]; then
     run_smoke_test "${DEB_VERIFY_DIR}/usr/bin/mailchecker" "deb-extracted"
 fi
 
+if [[ "${SKIP_RPM}" == "false" ]]; then
+    RPM_META="$(rpm -qp --qf '%{NAME}|%{VERSION}|%{RELEASE}|%{ARCH}' "${RPM_OUTPUT_PATH}")"
+    if [[ "${RPM_META}" != "mailchecker|${RPM_VERSION}|${RPM_RELEASE}|x86_64" ]]; then
+        echo "Error: unexpected .rpm metadata: '${RPM_META}', expected 'mailchecker|${RPM_VERSION}|${RPM_RELEASE}|x86_64'." >&2
+        exit 1
+    fi
+
+    RPM_REQUIRES="$(rpm -qp --requires "${RPM_OUTPUT_PATH}")"
+    for req_token in \
+        "libc.so.6(GLIBC_2.27)(64bit)" \
+        "libstdc++.so.6()(64bit)" \
+        "libz.so.1()(64bit)" \
+        "ca-certificates" \
+        "libglib-2.0.so.0()(64bit)" \
+        "libgdk_pixbuf-2.0.so.0()(64bit)" \
+        "libgtk-3.so.0()(64bit)" \
+        "libwebkit2gtk-4.1.so.0()(64bit)" \
+        "libsecret-1.so.0()(64bit)" \
+        "xdg-utils" \
+        "hicolor-icon-theme"
+    do
+        if ! grep -Fq -- "${req_token}" <<< "${RPM_REQUIRES}"; then
+            echo "Error: expected dependency '${req_token}' missing from .rpm Requires:\n${RPM_REQUIRES}" >&2
+            exit 1
+        fi
+    done
+
+    RPM_FILES="$(rpm -qpl "${RPM_OUTPUT_PATH}")"
+    for expected_rpm_path in \
+        "/usr/bin/mailchecker" \
+        "/usr/share/applications/mailchecker.desktop" \
+        "/usr/share/icons/hicolor/scalable/apps/mailchecker.svg" \
+        "/usr/share/icons/hicolor/48x48/apps/mailchecker.png" \
+        "/usr/share/icons/hicolor/128x128/apps/mailchecker.png" \
+        "/usr/share/icons/hicolor/256x256/apps/mailchecker.png" \
+        "/usr/share/doc/mailchecker/README.txt" \
+        "/usr/share/doc/mailchecker/LICENSE" \
+        "/usr/share/doc/mailchecker/THIRD_PARTY_NOTICES.md"
+    do
+        if ! grep -Fxq -- "${expected_rpm_path}" <<< "${RPM_FILES}"; then
+            echo "Error: expected path '${expected_rpm_path}' missing from ${RPM_NAME}." >&2
+            exit 1
+        fi
+    done
+
+    for forbidden_dir in "/usr/bin" "/usr/share" "/usr/share/applications" "/usr/share/icons/hicolor"; do
+        if grep -Fxq -- "${forbidden_dir}" <<< "${RPM_FILES}"; then
+            echo "Error: ${RPM_NAME} must not claim ownership of system directory '${forbidden_dir}'." >&2
+            exit 1
+        fi
+    done
+
+    RPM_PERMS="$(rpm -qp --qf '[%{FILEMODES:perms} %{FILEUSERNAME}/%{FILEGROUPNAME} %{FILENAMES}\n]' "${RPM_OUTPUT_PATH}")"
+    if ! grep -Eq -- "^-rwxr-xr-x root/root /usr/bin/mailchecker$" <<< "${RPM_PERMS}"; then
+        echo "Error: /usr/bin/mailchecker in ${RPM_NAME} does not have mode 0755 and root/root ownership." >&2
+        exit 1
+    fi
+
+    RPM_VERIFY_DIR="${WORK_DIR}/rpm-verify"
+    mkdir -p "${RPM_VERIFY_DIR}"
+    (
+        cd "${RPM_VERIFY_DIR}"
+        rpm2cpio "${RPM_OUTPUT_PATH}" | cpio -idm --quiet
+    )
+
+    RPM_BIN_SHA256="$(sha256sum "${RPM_VERIFY_DIR}/usr/bin/mailchecker" | awk '{print $1}')"
+    if [[ "${RPM_BIN_SHA256}" != "${SOURCE_BIN_SHA256}" ]]; then
+        echo "Error: .rpm /usr/bin/mailchecker SHA-256 mismatch (${RPM_BIN_SHA256} != ${SOURCE_BIN_SHA256}) — single-file bundle may have been corrupted by strip!" >&2
+        exit 1
+    fi
+    echo "Verified byte-for-byte unstripped single-file binary inside ${RPM_NAME} (${RPM_BIN_SHA256})."
+
+    if command -v desktop-file-validate >/dev/null 2>&1; then
+        desktop-file-validate "${RPM_VERIFY_DIR}/usr/share/applications/mailchecker.desktop"
+    fi
+
+    if [[ "${SKIP_SMOKE_TEST}" == "false" ]]; then
+        run_smoke_test "${RPM_VERIFY_DIR}/usr/bin/mailchecker" "rpm-extracted"
+    fi
+fi
+
 # 9. Write and verify SHA256SUMS.linux.
+CHECKSUM_FILES=("${TAR_NAME}" "${DEB_NAME}")
+if [[ "${SKIP_RPM}" == "false" ]]; then
+    CHECKSUM_FILES+=("${RPM_NAME}")
+fi
+
 (
     cd "${OUTPUT_DIR}"
-    sha256sum "${TAR_NAME}" "${DEB_NAME}" > "${CHECKSUMS_NAME}"
+    sha256sum "${CHECKSUM_FILES[@]}" > "${CHECKSUMS_NAME}"
     sha256sum -c "${CHECKSUMS_NAME}"
 )
 
@@ -1075,6 +1425,9 @@ echo ""
 echo "==> Linux release packaging complete:"
 echo "    Portable archive: ${TAR_OUTPUT_PATH}"
 echo "    Debian package:   ${DEB_OUTPUT_PATH}"
+if [[ "${SKIP_RPM}" == "false" ]]; then
+    echo "    RPM package:      ${RPM_OUTPUT_PATH}"
+fi
 echo "    Checksums:        ${CHECKSUMS_OUTPUT_PATH}"
 echo ""
 cat "${CHECKSUMS_OUTPUT_PATH}"

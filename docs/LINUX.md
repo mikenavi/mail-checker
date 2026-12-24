@@ -9,7 +9,8 @@ Prebuilt self-contained Linux x64 packages (bundling the .NET 10 runtime — no 
 | File | Format | Best For |
 | --- | --- | --- |
 | `mailchecker_<version>_amd64.deb` | Debian / Ubuntu package (`amd64`, `xz`-compressed) | Debian 11/12/13, Ubuntu 20.04/22.04/24.04+, Linux Mint, Pop!_OS |
-| `mailchecker-<version>-linux-x64.tar.gz` | Portable self-contained archive (`linux-x64`) | Fedora, Arch Linux, openSUSE, or user-level portable installation on any x64 Linux distribution |
+| `mailchecker-<version>-1.x86_64.rpm` | RPM package (`x86_64`, `xz`-compressed, unstripped single-file) | Fedora, RHEL / AlmaLinux / Rocky Linux 9+, openSUSE |
+| `mailchecker-<version>-linux-x64.tar.gz` | Portable self-contained archive (`linux-x64`) | Arch Linux, immutable desktops, or user-level portable installation on any x64 Linux distribution |
 
 ### Verify Checksums (`SHA256SUMS`)
 
@@ -34,7 +35,7 @@ What the `.deb` package installs:
 - `/usr/share/icons/hicolor/{scalable,16x16..256x256}/apps/mailchecker.{svg,png}` — Freedesktop hicolor icons
 - `/usr/share/doc/mailchecker/{copyright,LICENSE,THIRD_PARTY_NOTICES.md,README.txt}` — legal notices and English usage guide
 
-Declared package dependencies handle both standard and `t64`-transitioned Debian/Ubuntu library names (`libgtk-3-0t64 | libgtk-3-0`, `libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37`, `libsecret-1-0`, `libssl3t64 | libssl3 | libssl1.1`, `ca-certificates`, `xdg-utils`, `hicolor-icon-theme`, `libc6 (>= 2.27)`, `libstdc++6`, `libgcc-s1 | libgcc1`, `zlib1g`) and recommend a D-Bus session bus and Secret Service provider (`gnome-keyring` / KWallet / KeePassXC).
+Declared package dependencies handle both standard and `t64`-transitioned Debian/Ubuntu library names (`libglib2.0-0t64 | libglib2.0-0`, `libgdk-pixbuf-2.0-0 | libgdk-pixbuf2.0-0`, `libgtk-3-0t64 | libgtk-3-0`, `libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37`, `libsecret-1-0`, `libssl3t64 | libssl3 | libssl1.1`, `ca-certificates`, `xdg-utils`, `hicolor-icon-theme`, `libc6 (>= 2.27)`, `libstdc++6`, `libgcc-s1 | libgcc1`, `zlib1g`) and recommend a D-Bus session bus and Secret Service provider (`gnome-keyring` / KWallet / KeePassXC).
 
 Updating and removing:
 
@@ -44,6 +45,37 @@ sudo apt install ./mailchecker_<new-version>_amd64.deb
 
 # Remove the package (user settings, logs, and keyring passwords remain intact):
 sudo apt remove mailchecker
+```
+
+### Install the Fedora / RHEL / openSUSE `.rpm` Package (`x86_64`)
+
+Use `dnf` or `zypper` so system runtime libraries are resolved automatically:
+
+```bash
+# Fedora / RHEL / AlmaLinux / Rocky Linux:
+sudo dnf install ./mailchecker-1.3.0-1.x86_64.rpm
+
+# openSUSE:
+sudo zypper install ./mailchecker-1.3.0-1.x86_64.rpm
+```
+
+What the `.rpm` package installs:
+
+- `/usr/bin/mailchecker` — unstripped self-contained `.NET 10` single-file executable (`0755`, verified byte-for-byte against the published binary so RPM strip hooks never truncate the appended single-file bundle)
+- `/usr/share/applications/mailchecker.desktop` — application menu entry
+- `/usr/share/icons/hicolor/{scalable,16x16..256x256}/apps/mailchecker.{svg,png}` — Freedesktop hicolor icons
+- `/usr/share/doc/mailchecker/{LICENSE,THIRD_PARTY_NOTICES.md,README.txt}` — legal notices and English usage guide
+
+Declared SONAME and package dependencies (`libc.so.6(GLIBC_2.27)(64bit)`, `libstdc++.so.6()(64bit)`, `libgcc_s.so.1()(64bit)`, `libz.so.1()(64bit)`, `libssl.so.3` or `libssl.so.1.1`, `ca-certificates`, GLib/GObject/GIO, GdkPixbuf, GTK 3/GDK 3, WebKit2GTK 4.1 or 4.0 + JavaScriptCoreGTK, `libsecret-1`, `xdg-utils`, and `hicolor-icon-theme`) resolve cleanly across Fedora, RHEL-compatible, and openSUSE package repositories.
+
+Updating and removing:
+
+```bash
+# Upgrade to a newer release:
+sudo dnf install ./mailchecker-<new-version>-1.x86_64.rpm
+
+# Remove the package (user settings, logs, and keyring passwords remain intact):
+sudo dnf remove mailchecker
 ```
 
 ### Run or Install the Portable `.tar.gz` Archive (`linux-x64`)
@@ -76,7 +108,7 @@ To remove the user installation later (preserving `~/.config/mailchecker`, `~/.l
 
 - **.NET 10 SDK** (`dotnet`)
 - **Node.js 22+** and `npm` (to build the `src/MailChecker.Web/dist` frontend, export icons, and generate `THIRD_PARTY_NOTICES.md`)
-- For release packaging (`./scripts/linux-package.sh`): standard Linux/WSL tools `tar` (GNU tar), `gzip`, `dpkg-deb`, `ar`, `sha256sum`, and `md5sum`
+- For release packaging (`./scripts/linux-package.sh`): standard Linux/WSL tools `tar` (GNU tar), `gzip`, `dpkg-deb`, `ar`, `sha256sum`, `md5sum`, and `rpmbuild` / `rpm` / `rpm2cpio` / `cpio` (from the `rpm` package on Debian/Ubuntu or `rpm-build` on Fedora; pass `--skip-rpm` on local dev machines without `rpmbuild`)
 
 ### Linux Runtime Requirements
 
@@ -103,6 +135,10 @@ Example commands for installing system packages (the build script itself does no
 - **Fedora**:
   ```bash
   sudo dnf install gtk3 webkit2gtk4.1 libsecret xdg-utils
+  ```
+- **openSUSE**:
+  ```bash
+  sudo zypper install libgtk-3-0 libwebkit2gtk-4_1-0 libsecret-1-0 xdg-utils
   ```
 - **Arch Linux**:
   ```bash
@@ -133,9 +169,9 @@ Useful script options:
 - `./scripts/linux-build.sh --run` — launch the built binary after publishing (pass application flags after `--`, for example `./scripts/linux-build.sh --skip-web --run -- --minimized`).
 - `./scripts/linux-build.sh --install-user` — install the published build into `~/.local/share/mailchecker/app`, create the `~/.local/bin/mailchecker` symlink, install Freedesktop hicolor icons (`mailchecker`), and create the desktop menu entry `~/.local/share/applications/mailchecker.desktop` (after gracefully stopping any running instance via `--exit`).
 
-### Building Reproducible Release Packages Locally (`.tar.gz` and `.deb`)
+### Building Reproducible Release Packages Locally (`.tar.gz`, `.deb`, and `.rpm`)
 
-`scripts/linux-package.sh` builds the self-contained single-file `linux-x64` binary via `scripts/linux-build.sh`, runs headless `--exit` smoke checks (in isolated XDG runtime directories so running user instances are untouched), generates Linux `THIRD_PARTY_NOTICES.md`, exports deterministic Freedesktop hicolor icons from the checked-in SVG/ICO assets, and writes reproducible `mailchecker-<version>-linux-x64.tar.gz`, `mailchecker_<version>_amd64.deb`, and `SHA256SUMS.linux` into `publish/linux-release/`:
+`scripts/linux-package.sh` builds the self-contained single-file `linux-x64` binary via `scripts/linux-build.sh`, runs headless `--exit` smoke checks (in isolated XDG runtime directories so running user instances are untouched), generates Linux `THIRD_PARTY_NOTICES.md`, exports deterministic Freedesktop hicolor icons from the checked-in SVG/ICO assets, verifies byte-for-byte SHA-256 identity of `/usr/bin/mailchecker` inside every package (confirming RPM build hooks never strip the `.NET` single-file bundle), and writes reproducible `mailchecker-<version>-linux-x64.tar.gz`, `mailchecker_<version>_amd64.deb`, `mailchecker-<version>-1.x86_64.rpm`, and `SHA256SUMS.linux` into `publish/linux-release/`:
 
 ```bash
 ./scripts/linux-package.sh
@@ -146,6 +182,7 @@ Useful options (works on native Linux and WSL):
 - `--output-dir <dir>` — write packages and `SHA256SUMS.linux` to a custom directory (default: `publish/linux-release`).
 - `--source-date-epoch <sec>` — pin archive/package timestamps for reproducible builds (for example, `--source-date-epoch "$(git log -1 --format=%ct v1.3.0)"`; defaults to `$SOURCE_DATE_EPOCH` or the `HEAD` commit timestamp).
 - `--skip-web` — reuse an already-built `src/MailChecker.Web/dist/index.html` and `src/MailChecker.Web/obj/bundled-npm-packages.json`.
+- `--skip-rpm` — build only `.tar.gz` and `.deb` on local environments where `rpmbuild` is not installed.
 - `--binary <path>` — package an already-built self-contained single-file `linux-x64` `mailchecker` binary without re-running `scripts/linux-build.sh`.
 - `--dotnet-root <dir>` — point to a custom `.NET 10 SDK` directory when `dotnet` is not installed globally on `PATH`.
 
@@ -167,8 +204,8 @@ Useful options (works on native Linux and WSL):
   - When the binary is moved, an already enabled autostart entry is updated only by the primary instance; a disabled autostart setting is never enabled automatically, and a secondary instance never modifies the entry.
 - **Single-instance local IPC**: `${XDG_RUNTIME_DIR}/mailchecker/instance.lock` and `control.sock` (`0700` directory, `0600` socket; falls back to `~/.local/state/mailchecker/run` when `XDG_RUNTIME_DIR` is unset, or a short `/tmp/mailchecker-<user>` directory if the Unix socket path length limit would be exceeded). The socket accepts only the fixed commands `ACTIVATE` and `EXIT` (up to 64 bytes) and never returns secrets.
 - **App passwords**: stored **only** in Freedesktop Secret Service (`libsecret-1`, schema `org.mailchecker.MailboxPassword`, attributes `service=mailchecker` and `target=MailChecker:mailbox:<id>`). There is no plaintext fallback: if the keyring is locked or unavailable, saving or reading returns a clear error and writes nothing to disk.
-- **WebKitGTK isolation**:
-  - Uses an ephemeral `WebKitWebContext` (no cookies, cache, or autofill persisted to disk).
+- **WebKitGTK isolation and memory lifecycle**:
+  - Uses an ephemeral `WebKitWebContext` (no cookies, cache, or autofill persisted to disk), created lazily when the settings window opens and released automatically after the window stays hidden to the tray for 20 seconds (canceling immediately on reopen and deferring whenever an unsaved draft, password input, open dialog, active operation, or queued tray command is present).
   - The frontend is served exclusively from embedded resources over the custom scheme `mailchecker://app.mailchecker.local/index.html` with no local HTTP server.
   - External navigations, popups, downloads, permission requests, DevTools, and context menus outside text inputs are blocked; `index.html` embeds a strict CSP (`default-src 'none'; connect-src 'none'; ...`).
   - Incoming `window.webkit.messageHandlers.mailchecker` IPC messages are accepted only from the trusted origin `mailchecker://app.mailchecker.local/`.
@@ -193,7 +230,8 @@ Useful options (works on native Linux and WSL):
 
 - In pure Wayland compositors without `StatusNotifierWatcher` (such as stock GNOME without the AppIndicator extension), the desktop protocol does not expose a tray icon; the app falls back to windowed mode with access to checking, mailboxes, settings, and exiting.
 - On Wayland, positioning the mailbox list popup at exact screen coordinates is restricted by the Wayland protocol itself (the compositor chooses the toplevel window position); on X11, a native `GtkMenu` opens at the cursor.
-- If `libwebkit2gtk-4.1-0` (or `4.0`) is not installed, the settings window displays a native GTK fallback screen with package installation instructions and **Retry** / **Exit Mail Checker** buttons while background IMAP checking and the system tray continue working.
-- If no Secret Service daemon is running (for example, a minimal window manager without `gnome-keyring-daemon` or KWallet), saving and reading passwords is intentionally blocked with no plaintext file fallback.
+- If GTK 3 or GLib libraries are missing when launching the portable `.tar.gz` from a desktop launcher (where `stderr` is hidden), Mail Checker detects the distribution from `/etc/os-release`, logs the error, and displays a localized (EN/RU) desktop alert via `zenity`, `kdialog`, `notify-send`, or `xmessage` with exact install commands instead of failing silently.
+- If `libwebkit2gtk-4.1-0` (or `4.0`) is not installed, the settings window displays a native GTK fallback screen with distribution package commands and **Retry** / **Exit Mail Checker** buttons while background IMAP checking and the system tray continue working.
+- If `libsecret-1.so.0` is missing or no Secret Service daemon is running (for example, a minimal window manager without `gnome-keyring-daemon` or KWallet), saving and reading passwords is intentionally blocked with a clear error message and no plaintext file fallback.
 - Whether clicking a system notification opens webmail (`ActionInvoked`) depends on notification action support in the desktop environment's notification daemon (supported in GNOME Shell, KDE Plasma, dunst, mako, and XFCE notifyd).
 - The tray menu size in Settings (`Small` / `Medium` / `Large`) applies to native GTK menus and the mailbox list popup; the appearance of the system `DBusMenu` is rendered by the desktop panel itself.

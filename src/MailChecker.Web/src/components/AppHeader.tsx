@@ -19,6 +19,7 @@ import type { AggregatedMailStateDto } from "@/lib/types";
 
 interface AppHeaderProps {
   state: AggregatedMailStateDto;
+  bootstrapped?: boolean;
   showBackToOverview?: boolean;
   onBackToOverview?: () => void;
   settingsOpen: boolean;
@@ -32,6 +33,7 @@ interface AppHeaderProps {
 
 export function AppHeader({
   state,
+  bootstrapped = true,
   showBackToOverview = false,
   onBackToOverview,
   settingsOpen,
@@ -45,6 +47,16 @@ export function AppHeader({
   const { t } = useI18n();
 
   const renderStatus = () => {
+    if (!bootstrapped) {
+      return (
+        <span
+          role="status"
+          aria-label={t.header.loading}
+          className="inline-block h-2.5 w-24 animate-pulse rounded bg-muted"
+        />
+      );
+    }
+
     if (state.activeMailboxCount === 0) return t.header.noActiveMailboxes;
 
     if (state.totalUnread > 0) {

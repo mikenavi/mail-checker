@@ -74,6 +74,23 @@ jobs:
           bash -n scripts/macos-build.sh
           bash -n scripts/macos-package.sh
 
+      - name: Verify CHANGELOG.md release notes extraction
+        run: |
+          set -euo pipefail
+          for tag in v1.1.0 v1.2.0 v1.3.0 macos-v1.3.0-exp.1; do
+            node scripts/extract-release-notes.mjs --tag "${tag}" >/dev/null
+          done
+          node scripts/extract-release-notes.mjs --tag macos-v1.3.0-exp.1 --arm64-cross-on-intel >/dev/null
+          if node scripts/extract-release-notes.mjs --tag v99.99.99 >/dev/null 2>&1; then
+            echo "Expected extraction of missing tag v99.99.99 to fail." >&2
+            exit 1
+          fi
+          if node scripts/extract-release-notes.mjs --tag Unreleased >/dev/null 2>&1; then
+            echo "Expected extraction of Unreleased to fail." >&2
+            exit 1
+          fi
+          echo "Verified CHANGELOG.md release notes extraction."
+
       - name: Install, typecheck, and build Web frontend
         run: |
           set -euo pipefail
@@ -149,6 +166,35 @@ jobs:
           if (-not (Test-Path -LiteralPath 'src/MailChecker.Web/obj/bundled-npm-packages.json' -PathType Leaf)) {
             throw 'Expected Vite bundle manifest src/MailChecker.Web/obj/bundled-npm-packages.json was not produced.'
           }
+
+      - name: Validate Windows packaging scripts and installer definition
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          foreach ($scriptPath in @('scripts/install.ps1', 'scripts/windows-package.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path -LiteralPath $scriptPath).ProviderPath,
+              [ref]$tokens,
+              [ref]$errors
+            )
+            if ($errors -and $errors.Count -gt 0) {
+              $details = ($errors | ForEach-Object { $_.Message }) -join '; '
+              throw "PowerShell syntax error in ${scriptPath}: $details"
+            }
+          }
+
+          $issPath = 'packaging/windows/MailChecker.iss'
+          if (-not (Test-Path -LiteralPath $issPath -PathType Leaf)) {
+            throw "Missing Inno Setup script: $issPath"
+          }
+          $issBytes = [System.IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $issPath).ProviderPath)
+          if ($issBytes.Length -lt 3 -or $issBytes[0] -ne 0xEF -or $issBytes[1] -ne 0xBB -or $issBytes[2] -ne 0xBF) {
+            throw "Expected UTF-8 BOM on $issPath so Inno Setup decodes Russian custom messages reliably."
+          }
+          Write-Host 'Windows packaging scripts and MailChecker.iss validated.'
 
       - name: Build solution and run tests
         run: |

@@ -58,6 +58,7 @@ public sealed class WebViewBridge : IDisposable
     private readonly Func<string, Task<TestNotificationResult>>? _sendTestNotificationAsync;
     private readonly Func<DateTimeOffset> _clock;
     private readonly TimeZoneInfo _localTimeZone;
+    private readonly Action? _onRetentionStateChanged;
 
     private readonly object _sync = new();
     private readonly SemaphoreSlim _mutationGate = new(1, 1);
@@ -66,6 +67,9 @@ public sealed class WebViewBridge : IDisposable
     private AppSettings _settings;
     private AggregatedMailState _latestState;
     private WebViewHostCapabilities _hostCapabilities;
+    private WebViewUiRetentionState _uiRetentionState;
+    private int _activeHostOperations;
+    private bool _lastNotifiedRetention;
     private bool _isUiReady;
     private long _uiGeneration;
     private string? _pendingAddMailboxPresetId;
@@ -91,7 +95,8 @@ public sealed class WebViewBridge : IDisposable
         IUpdateChecker? updateChecker = null,
         Func<string, Task<TestNotificationResult>>? sendTestNotificationAsync = null,
         Func<DateTimeOffset>? clock = null,
-        TimeZoneInfo? localTimeZone = null)
+        TimeZoneInfo? localTimeZone = null,
+        Action? onRetentionStateChanged = null)
     {
         _settings = initialSettings.Clone();
         _settings.Normalize();
@@ -113,6 +118,22 @@ public sealed class WebViewBridge : IDisposable
         _sendTestNotificationAsync = sendTestNotificationAsync;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _localTimeZone = localTimeZone ?? TimeZoneInfo.Local;
+        _onRetentionStateChanged = onRetentionStateChanged;
+    }
+
+    /// <summary>
+    /// Indicates whether the embedded WebView must stay alive (unsaved draft, password input,
+    /// open dialog, active UI/host operation, pending import confirmation, or queued tray command).
+    /// </summary>
+    public bool ShouldRetainWebView
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return ShouldRetainWebViewUnsafe();
+            }
+        }
     }
 
     public void UpdateHostCapabilities(WebViewHostCapabilities capabilities)
@@ -299,6 +320,7 @@ public sealed class WebViewBridge : IDisposable
     {
         var normalizedPreset = ProviderPresets.GetById(presetId).Id;
         bool shouldSend;
+        bool retentionChanged = false;
         lock (_sync)
         {
             if (_disposed)
@@ -310,7 +332,13 @@ public sealed class WebViewBridge : IDisposable
             if (!shouldSend)
             {
                 _pendingAddMailboxPresetId = normalizedPreset;
+                retentionChanged = CaptureRetentionTransitionUnsafe();
             }
+        }
+
+        if (retentionChanged)
+        {
+            NotifyRetentionChanged();
         }
 
         if (shouldSend)
@@ -323,10 +351,19 @@ public sealed class WebViewBridge : IDisposable
     {
         CancelActiveConnectionTest();
         CancelActiveUpdateCheck();
+        bool retentionChanged;
         lock (_sync)
         {
             _isUiReady = false;
             _uiGeneration++;
+            _uiRetentionState = WebViewUiRetentionState.Idle;
+            _pendingImport = null;
+            retentionChanged = CaptureRetentionTransitionUnsafe();
+        }
+
+        if (retentionChanged)
+        {
+            NotifyRetentionChanged();
         }
     }
 
@@ -369,20 +406,40 @@ public sealed class WebViewBridge : IDisposable
                     await HandleReadyAsync();
                     break;
 
+                case "uiLifecycleState":
+                    HandleUiLifecycleState(envelope.Payload);
+                    break;
+
+                case "cancelImport":
+                    HandleCancelImport();
+                    break;
+
                 case "saveMailbox":
-                    await HandleSaveMailboxAsync(requestId, envelope.Payload);
+                    using (BeginHostOperation())
+                    {
+                        await HandleSaveMailboxAsync(requestId, envelope.Payload);
+                    }
                     break;
 
                 case "testConnection":
-                    await HandleTestConnectionAsync(requestId, envelope.Payload);
+                    using (BeginHostOperation())
+                    {
+                        await HandleTestConnectionAsync(requestId, envelope.Payload);
+                    }
                     break;
 
                 case "moveMailbox":
-                    await HandleMoveMailboxAsync(requestId, envelope.Payload);
+                    using (BeginHostOperation())
+                    {
+                        await HandleMoveMailboxAsync(requestId, envelope.Payload);
+                    }
                     break;
 
                 case "deleteMailbox":
-                    await HandleDeleteMailboxAsync(requestId, envelope.Payload);
+                    using (BeginHostOperation())
+                    {
+                        await HandleDeleteMailboxAsync(requestId, envelope.Payload);
+                    }
                     break;
 
                 case "refreshAll":
@@ -400,21 +457,36 @@ public sealed class WebViewBridge : IDisposable
 
                 case "exportSettings":
                 case "previewImport":
-                    await ChooseBackupAsync(requestId, envelope.Type == "exportSettings");
+                    using (BeginHostOperation())
+                    {
+                        await ChooseBackupAsync(requestId, envelope.Type == "exportSettings");
+                    }
                     break;
                 case "replaceSettings":
-                    await ReplaceSettingsAsync(requestId, envelope.Payload);
+                    using (BeginHostOperation())
+                    {
+                        await ReplaceSettingsAsync(requestId, envelope.Payload);
+                    }
                     break;
                 case "updateGlobalSettings":
-                    await HandleUpdateGlobalSettingsAsync(requestId, envelope.Payload);
+                    using (BeginHostOperation())
+                    {
+                        await HandleUpdateGlobalSettingsAsync(requestId, envelope.Payload);
+                    }
                     break;
 
                 case "setNotificationPause":
-                    await HandleSetNotificationPauseAsync(requestId, envelope.Payload);
+                    using (BeginHostOperation())
+                    {
+                        await HandleSetNotificationPauseAsync(requestId, envelope.Payload);
+                    }
                     break;
 
                 case "checkForUpdates":
-                    await HandleCheckForUpdatesAsync(requestId);
+                    using (BeginHostOperation())
+                    {
+                        await HandleCheckForUpdatesAsync(requestId);
+                    }
                     break;
 
                 case "openReleaseUrl":
@@ -422,7 +494,10 @@ public sealed class WebViewBridge : IDisposable
                     break;
 
                 case "sendTestNotification":
-                    await HandleSendTestNotificationAsync(requestId);
+                    using (BeginHostOperation())
+                    {
+                        await HandleSendTestNotificationAsync(requestId);
+                    }
                     break;
 
                 case "hideWindow":
@@ -507,6 +582,7 @@ public sealed class WebViewBridge : IDisposable
         var probedPasswords = await Task.Run(() => ProbeStoredPasswordFlags(mailboxIds)).ConfigureAwait(false);
 
         BootstrapPayloadDto? bootstrap;
+        bool retentionChanged;
         lock (_sync)
         {
             if (_disposed || !_isUiReady || _uiGeneration != uiGen)
@@ -526,6 +602,8 @@ public sealed class WebViewBridge : IDisposable
                 _pendingAddMailboxPresetId = null;
             }
 
+            retentionChanged = CaptureRetentionTransitionUnsafe();
+
             bootstrap = new BootstrapPayloadDto(
                 Settings: MapGlobalSettings(_settings),
                 Presets: ProviderPresets.GetAll(_settings.Language).Select(MapPreset).ToList(),
@@ -536,7 +614,63 @@ public sealed class WebViewBridge : IDisposable
                 AppVersion: _updateChecker.CurrentVersion);
         }
 
+        if (retentionChanged)
+        {
+            NotifyRetentionChanged();
+        }
+
         SendEvent("bootstrap", bootstrap);
+    }
+
+    private void HandleUiLifecycleState(JsonElement? payloadElement)
+    {
+        if (!TryDeserializePayload(payloadElement, out UiLifecycleStatePayload? payload) || payload is null)
+        {
+            return;
+        }
+
+        var nextState = new WebViewUiRetentionState(
+            HasUnsavedDraft: payload.HasUnsavedDraft,
+            HasPasswordInput: payload.HasPasswordInput,
+            HasOpenDialog: payload.HasOpenDialog,
+            HasActiveOperation: payload.HasActiveOperation);
+
+        bool retentionChanged;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _uiRetentionState = nextState;
+            retentionChanged = CaptureRetentionTransitionUnsafe();
+        }
+
+        if (retentionChanged)
+        {
+            NotifyRetentionChanged();
+        }
+    }
+
+    private void HandleCancelImport()
+    {
+        bool retentionChanged;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _pendingImport = null;
+            retentionChanged = CaptureRetentionTransitionUnsafe();
+        }
+
+        if (retentionChanged)
+        {
+            NotifyRetentionChanged();
+        }
     }
 
     private async Task HandleSaveMailboxAsync(string? requestId, JsonElement? payloadElement)
@@ -1025,7 +1159,17 @@ public sealed class WebViewBridge : IDisposable
         {
             if (!export)
             {
-                lock (_sync) _pendingImport = null;
+                bool clearedChanged;
+                lock (_sync)
+                {
+                    _pendingImport = null;
+                    clearedChanged = CaptureRetentionTransitionUnsafe();
+                }
+
+                if (clearedChanged)
+                {
+                    NotifyRetentionChanged();
+                }
             }
             var path = await _chooseBackupFile(export).ConfigureAwait(false);
             if (path is null)
@@ -1054,6 +1198,7 @@ public sealed class WebViewBridge : IDisposable
             var ids = next.Mailboxes.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var removed = snapshot.Mailboxes.Where(m => !ids.Contains(m.Id)).Select(m => m.Id).ToList();
             var missing = 0;
+            bool pendingChanged;
             lock (_sync)
             {
                 foreach (var m in next.Mailboxes)
@@ -1065,6 +1210,12 @@ public sealed class WebViewBridge : IDisposable
                     }
                 }
                 _pendingImport = new(token, current, next, removed);
+                pendingChanged = CaptureRetentionTransitionUnsafe();
+            }
+
+            if (pendingChanged)
+            {
+                NotifyRetentionChanged();
             }
             SendOk(requestId, new { token, count = next.Mailboxes.Count, removed = removed.Count, missing,
                 launchOnStartup = next.LaunchOnStartup });
@@ -1094,6 +1245,7 @@ public sealed class WebViewBridge : IDisposable
                 }
                 plan = pending;
                 _pendingImport = null;
+                _ = CaptureRetentionTransitionUnsafe();
             }
 
             CancelActiveConnectionTest();
@@ -1662,6 +1814,79 @@ public sealed class WebViewBridge : IDisposable
         }
     }
 
+    private bool ShouldRetainWebViewUnsafe() =>
+        !_disposed &&
+        (_uiRetentionState.ShouldRetain ||
+         _activeHostOperations > 0 ||
+         _pendingImport is not null ||
+         !string.IsNullOrWhiteSpace(_pendingAddMailboxPresetId));
+
+    private bool CaptureRetentionTransitionUnsafe()
+    {
+        var retaining = ShouldRetainWebViewUnsafe();
+        if (retaining == _lastNotifiedRetention)
+        {
+            return false;
+        }
+
+        _lastNotifiedRetention = retaining;
+        return true;
+    }
+
+    private void NotifyRetentionChanged()
+    {
+        _onRetentionStateChanged?.Invoke();
+    }
+
+    private HostOperationScope BeginHostOperation()
+    {
+        bool changed;
+        lock (_sync)
+        {
+            _activeHostOperations++;
+            changed = CaptureRetentionTransitionUnsafe();
+        }
+
+        if (changed)
+        {
+            NotifyRetentionChanged();
+        }
+
+        return new HostOperationScope(this);
+    }
+
+    private void EndHostOperation()
+    {
+        bool changed;
+        lock (_sync)
+        {
+            if (_activeHostOperations > 0)
+            {
+                _activeHostOperations--;
+            }
+
+            changed = CaptureRetentionTransitionUnsafe();
+        }
+
+        if (changed)
+        {
+            NotifyRetentionChanged();
+        }
+    }
+
+    private sealed class HostOperationScope(WebViewBridge owner) : IDisposable
+    {
+        private int _ended;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _ended, 1) == 0)
+            {
+                owner.EndHostOperation();
+            }
+        }
+    }
+
     public void Dispose()
     {
         CancellationTokenSource? activeTest;
@@ -1676,6 +1901,10 @@ public sealed class WebViewBridge : IDisposable
             _disposed = true;
             _isUiReady = false;
             _uiGeneration++;
+            _uiRetentionState = WebViewUiRetentionState.Idle;
+            _pendingImport = null;
+            _pendingAddMailboxPresetId = null;
+            _lastNotifiedRetention = false;
             activeTest = _testConnectionCts;
             _testConnectionCts = null;
             activeUpdateCheck = _updateCheckCts;
@@ -1696,6 +1925,14 @@ public sealed class WebViewBridge : IDisposable
         public string? Type { get; set; }
         public string? RequestId { get; set; }
         public JsonElement? Payload { get; set; }
+    }
+
+    private sealed class UiLifecycleStatePayload
+    {
+        public bool HasUnsavedDraft { get; set; }
+        public bool HasPasswordInput { get; set; }
+        public bool HasOpenDialog { get; set; }
+        public bool HasActiveOperation { get; set; }
     }
 
     private sealed class SaveMailboxPayload

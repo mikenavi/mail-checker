@@ -172,6 +172,23 @@ jobs:
           );
           NODE
 
+      - name: Validate CHANGELOG.md entry for prerelease tag
+        if: steps.meta.outputs.publish_mode == 'create-prerelease'
+        env:
+          TARGET_TAG: ${{ steps.meta.outputs.target_release_tag }}
+          ARM64_CROSS_ON_INTEL: ${{ steps.meta.outputs.arm64_cross_on_intel }}
+        run: |
+          set -euo pipefail
+          EXTRACT_ARGS=(
+            scripts/extract-release-notes.mjs
+            --tag "${TARGET_TAG}"
+          )
+          if [[ "${ARM64_CROSS_ON_INTEL}" == "true" ]]; then
+            EXTRACT_ARGS+=(--arm64-cross-on-intel)
+          fi
+          node "${EXTRACT_ARGS[@]}" >/dev/null
+          echo "Verified CHANGELOG.md section for ${TARGET_TAG}."
+
   build-macos:
     name: Build, Test, Smoke-Check & DMG (${{ matrix.name }})
     needs: validate
@@ -550,50 +567,15 @@ jobs:
           X64_DMG="MailChecker-${APP_VERSION}-macos-x64.dmg"
           NOTES_PATH="publish/macos-release-notes.md"
 
+          EXTRACT_ARGS=(
+            scripts/extract-release-notes.mjs
+            --tag "${TARGET_TAG}"
+            --output "${NOTES_PATH}"
+          )
           if [[ "${ARM64_CROSS_ON_INTEL}" == "true" ]]; then
-            cat > "${NOTES_PATH}" <<EOF
-          ## Mail Checker ${APP_VERSION} for macOS (Experimental)
-
-          > **Experimental build:** Built on GitHub Actions \`macos-15-intel\` due to GitHub Actions macOS \`arm64\` runner capacity constraints. The **Intel (\`x64\`)** build passed all \`.NET 10\` tests and sterile packaged-\`.app\` launch smoke checks from the mounted DMG. The **Apple Silicon (\`arm64\`)** build was **cross-built on Intel, not launch-tested on Apple Silicon** (Mach-O \`arm64\` architecture, bundle layout, \`Info.plist\`, system-only library linkage, ad-hoc code signature, and DMG integrity were verified). Neither build is Apple-notarized, and manual verification on real Mac hardware is required.
-
-          ### Assets
-          - **\`${ARM_DMG}\`** — self-contained macOS 14+ app bundle for **Apple Silicon (M1/M2/M3/M4)** — **cross-built on Intel, not launch-tested on Apple Silicon**.
-          - **\`${X64_DMG}\`** — self-contained macOS 14+ app bundle for **Intel Macs (x86_64)** — natively unit-tested and sterile DMG launch smoke-tested.
-          - **\`SHA256SUMS.macos\`** — SHA-256 checksums for both DMG images.
-
-          ### Installation
-          1. Verify the download with \`shasum -a 256 -c --ignore-missing SHA256SUMS.macos\`.
-          2. Open the DMG matching your Mac architecture and drag **Mail Checker.app** into **Applications**.
-          3. No separate .NET runtime or Homebrew packages are required.
-
-          ### Important Experimental Limitations
-          - **Apple Silicon status:** \`${ARM_DMG}\` was **cross-built on Intel, not launch-tested on Apple Silicon**. Please test first-launch and menu bar behavior carefully on an Apple Silicon Mac.
-          - **Not Apple-notarized (ad-hoc signed by default):** Gatekeeper will warn on first launch. Do **not** disable Gatekeeper globally; if you trust this build after verifying checksums, open it via Finder right-click → **Open** or **System Settings → Privacy & Security → Open Anyway**.
-          - **Keychain & Login Items:** Ad-hoc signed builds may trigger macOS Keychain prompts after app updates, and login autostart (\`~/Library/LaunchAgents/org.mailchecker.app.plist\`) may need explicit approval in **System Settings → General → Login Items & Extensions**.
-          - **Manual checks still required:** Real-Mac visual verification on both Apple Silicon and Intel of the menu bar bird icon on light/dark wallpapers, right-click/middle-click gestures, real Keychain persistence, macOS notification banners, and Finder/Applications launch.
-          EOF
-          else
-            cat > "${NOTES_PATH}" <<EOF
-          ## Mail Checker ${APP_VERSION} for macOS (Experimental)
-
-          > **Experimental build:** These macOS DMGs are built and smoke-tested on GitHub Actions macOS runners (Apple Silicon \`arm64\` and Intel \`x86_64\`), but have **not** been Apple-notarized and require manual verification on real Mac hardware.
-
-          ### Assets
-          - **\`${ARM_DMG}\`** — self-contained macOS 14+ app bundle for **Apple Silicon (M1/M2/M3/M4)**.
-          - **\`${X64_DMG}\`** — self-contained macOS 14+ app bundle for **Intel Macs (x86_64)**.
-          - **\`SHA256SUMS.macos\`** — SHA-256 checksums for both DMG images.
-
-          ### Installation
-          1. Verify the download with \`shasum -a 256 -c --ignore-missing SHA256SUMS.macos\`.
-          2. Open the DMG matching your Mac architecture and drag **Mail Checker.app** into **Applications**.
-          3. No separate .NET runtime or Homebrew packages are required.
-
-          ### Important Experimental Limitations
-          - **Not Apple-notarized (ad-hoc signed by default):** Gatekeeper will warn on first launch. Do **not** disable Gatekeeper globally; if you trust this build after verifying checksums, open it via Finder right-click → **Open** or **System Settings → Privacy & Security → Open Anyway**.
-          - **Keychain & Login Items:** Ad-hoc signed builds may trigger macOS Keychain prompts after app updates, and login autostart (\`~/Library/LaunchAgents/org.mailchecker.app.plist\`) may need explicit approval in **System Settings → General → Login Items & Extensions**.
-          - **Manual checks still required:** Real-Mac visual verification of the menu bar bird icon on light/dark wallpapers, right-click/middle-click gestures, real Keychain persistence, macOS notification banners, and Finder/Applications launch.
-          EOF
+            EXTRACT_ARGS+=(--arm64-cross-on-intel)
           fi
+          node "${EXTRACT_ARGS[@]}"
 
           GH_ARGS=(
             release create "${TARGET_TAG}"

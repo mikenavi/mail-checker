@@ -30,6 +30,7 @@ internal sealed class MacMainWindow : IDisposable
     private readonly IAppLogger _logger;
     private readonly EmbeddedWebAssets _assets;
     private readonly WebViewBridge _bridge;
+    private readonly WebViewIdleReleaseController _lifecycle;
     private readonly Action _onQuitApplication;
     private readonly McMacFileDialogCallback _fileDialogCallback;
     private readonly IntPtr _fileDialogCallbackPtr;
@@ -39,6 +40,8 @@ internal sealed class MacMainWindow : IDisposable
     private bool _trayAvailable;
     private FallbackKind _activeFallback = FallbackKind.None;
     private int _crashReloadAttempts;
+    private long _webViewSessionId;
+    private bool _webViewAttached;
     private bool _loggedReadyHandshake;
     private bool _allowClose;
     private bool _windowCreated;
@@ -72,6 +75,7 @@ internal sealed class MacMainWindow : IDisposable
             resourcePrefix: EmbeddedWebAssets.MacResourcePrefix,
             allowedScheme: EmbeddedWebAssets.MacScheme);
 
+        WebViewIdleReleaseController? lifecycle = null;
         _bridge = new WebViewBridge(
             initialSettings: initialSettings,
             initialState: initialState,
@@ -88,10 +92,16 @@ internal sealed class MacMainWindow : IDisposable
             dispatchToUi: MacNative.PostToMainThread,
             chooseBackupFile: ChooseBackupFileAsync,
             updateChecker: updateChecker,
-            sendTestNotificationAsync: sendTestNotificationAsync);
+            sendTestNotificationAsync: sendTestNotificationAsync,
+            onRetentionStateChanged: () => lifecycle?.NotifyRetentionStateChanged());
+
+        _lifecycle = new WebViewIdleReleaseController(
+            isRetentionActive: () => _bridge.ShouldRetainWebView,
+            onReleaseRequested: OnIdleReleaseRequested,
+            trayAvailable: _trayAvailable);
+        lifecycle = _lifecycle;
 
         CreateNativeWindow();
-        InitializeContent();
     }
 
     /// <summary>
@@ -115,6 +125,8 @@ internal sealed class MacMainWindow : IDisposable
             return;
         }
 
+        _lifecycle.OnWindowShown();
+        EnsureWebViewActive();
         MacNative.mc_mac_window_show();
     }
 
@@ -126,6 +138,10 @@ internal sealed class MacMainWindow : IDisposable
         }
 
         MacNative.mc_mac_window_hide();
+        if (_trayAvailable && !_allowClose)
+        {
+            _lifecycle.OnWindowHiddenToTray();
+        }
     }
 
     public void UpdateTrayAvailability(bool trayAvailable)
@@ -136,6 +152,7 @@ internal sealed class MacMainWindow : IDisposable
         }
 
         _trayAvailable = trayAvailable;
+        _lifecycle.SetTrayAvailable(_trayAvailable);
         _bridge.UpdateHostCapabilities(new WebViewHostCapabilities("macos", _trayAvailable, CanExitFromWindow: true));
     }
 
@@ -245,6 +262,7 @@ internal sealed class MacMainWindow : IDisposable
 
         if (_trayAvailable)
         {
+            _lifecycle.OnWindowHiddenToTray();
             return 0; // Native window hides and switches back to Accessory mode.
         }
 
@@ -358,11 +376,12 @@ internal sealed class MacMainWindow : IDisposable
         _logger.Error("WKWebView web content process terminated unexpectedly.");
         _bridge.ResetUiReady();
 
-        if (_disposed)
+        if (_disposed || !_webViewAttached)
         {
             return;
         }
 
+        var failedSessionId = Volatile.Read(ref _webViewSessionId);
         if (_crashReloadAttempts == 0)
         {
             _crashReloadAttempts++;
@@ -373,8 +392,9 @@ internal sealed class MacMainWindow : IDisposable
 
         MacNative.PostToMainThread(() =>
         {
-            if (!_disposed)
+            if (!_disposed && _webViewAttached && Volatile.Read(ref _webViewSessionId) == failedSessionId)
             {
+                DetachWebView();
                 ShowFallbackPanel(FallbackKind.ProcessExited);
             }
         });
@@ -397,6 +417,53 @@ internal sealed class MacMainWindow : IDisposable
         }
     }
 
+    private void EnsureWebViewActive()
+    {
+        if (_disposed || !_windowCreated || _webViewAttached)
+        {
+            return;
+        }
+
+        InitializeContent();
+    }
+
+    private void OnIdleReleaseRequested(long releaseToken)
+    {
+        MacNative.PostToMainThread(() =>
+        {
+            if (_disposed || _allowClose || !_windowCreated)
+            {
+                return;
+            }
+
+            if (!_lifecycle.TryConsumeRelease(releaseToken))
+            {
+                return;
+            }
+
+            DetachWebView(notifyLifecycleDetached: false);
+            _logger.Info("WKWebView released after hiding settings window to menu bar.");
+        });
+    }
+
+    private void DetachWebView(bool notifyLifecycleDetached = true)
+    {
+        Interlocked.Increment(ref _webViewSessionId);
+        _webViewAttached = false;
+        _loggedReadyHandshake = false;
+        if (notifyLifecycleDetached)
+        {
+            _lifecycle.OnWebViewDetached();
+        }
+
+        _bridge.ResetUiReady();
+
+        if (_windowCreated)
+        {
+            MacNative.mc_mac_window_detach_webview();
+        }
+    }
+
     private void InitializeContent()
     {
         if (!_windowCreated || _disposed)
@@ -405,8 +472,7 @@ internal sealed class MacMainWindow : IDisposable
         }
 
         _activeFallback = FallbackKind.None;
-        _bridge.ResetUiReady();
-        _loggedReadyHandshake = false;
+        DetachWebView();
 
         if (!_assets.HasIndexHtml)
         {
@@ -416,6 +482,7 @@ internal sealed class MacMainWindow : IDisposable
         }
 
         _crashReloadAttempts = 0;
+        Interlocked.Increment(ref _webViewSessionId);
         if (MacNative.mc_mac_window_init_webview(EmbeddedWebAssets.MacEntryUrl) == 0)
         {
             _logger.Error("Failed to initialize WKWebView.");
@@ -423,6 +490,8 @@ internal sealed class MacMainWindow : IDisposable
             return;
         }
 
+        _webViewAttached = true;
+        _lifecycle.OnWebViewAttached();
         _logger.Info("WKWebView initialized.");
     }
 
@@ -518,15 +587,19 @@ internal sealed class MacMainWindow : IDisposable
 
     private void PostJsonToWebView(string json)
     {
-        if (_disposed || !_windowCreated)
+        if (_disposed || !_windowCreated || !_webViewAttached)
         {
             return;
         }
 
+        var sessionId = Volatile.Read(ref _webViewSessionId);
         var script = BuildReceiveScript(json);
         MacNative.PostToMainThread(() =>
         {
-            if (!_disposed && _windowCreated)
+            if (!_disposed &&
+                _windowCreated &&
+                _webViewAttached &&
+                Volatile.Read(ref _webViewSessionId) == sessionId)
             {
                 MacNative.mc_mac_window_eval_js(script);
             }
@@ -588,6 +661,10 @@ internal sealed class MacMainWindow : IDisposable
         }
 
         _disposed = true;
+        _allowClose = true;
+        _webViewAttached = false;
+        Interlocked.Increment(ref _webViewSessionId);
+        _lifecycle.Dispose();
         _bridge.Dispose();
 
         if (_windowCreated)

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { bridge, type ImportPreview } from "@/lib/bridge";
 import { Button } from "@/components/ui/button";
 import {
@@ -46,6 +46,10 @@ interface GlobalSettingsProps {
   onPauseAlerts: (preset: NotificationPausePreset) => Promise<void> | void;
   onImported: () => void;
   onUpdate: (patch: UpdateGlobalSettingsPayload) => void;
+  onActivityChange?: (activity: {
+    hasOpenDialog: boolean;
+    hasActiveOperation: boolean;
+  }) => void;
 }
 
 export function GlobalSettings({
@@ -58,6 +62,7 @@ export function GlobalSettings({
   onPauseAlerts,
   onImported,
   onUpdate,
+  onActivityChange,
 }: GlobalSettingsProps) {
   const { language, t } = useI18n();
   const pollIntervalOptions = getPollIntervalOptions(language);
@@ -89,6 +94,30 @@ export function GlobalSettings({
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateResult, setUpdateResult] = useState<UpdateCheckResultDto | null>(null);
   const [updateError, setUpdateError] = useState("");
+
+  const previewRef = useRef<ImportPreview | null>(null);
+  previewRef.current = preview;
+
+  const hasOpenDialog = preview !== null;
+  const hasActiveOperation = busy || testingNotification || checkingUpdates;
+
+  useEffect(() => {
+    onActivityChange?.({ hasOpenDialog, hasActiveOperation });
+  }, [hasOpenDialog, hasActiveOperation, onActivityChange]);
+
+  useEffect(() => {
+    return () => {
+      onActivityChange?.({ hasOpenDialog: false, hasActiveOperation: false });
+      if (previewRef.current !== null) {
+        bridge.cancelImport();
+      }
+    };
+  }, [onActivityChange]);
+
+  function dismissImportPreview() {
+    setPreview(null);
+    bridge.cancelImport();
+  }
 
   useEffect(() => {
     setError("");
@@ -548,7 +577,7 @@ export function GlobalSettings({
           )}
         </section>
       </div>
-      <AlertDialog open={!!preview} onOpenChange={(open) => { if (!open && !busy) setPreview(null); }}>
+      <AlertDialog open={!!preview} onOpenChange={(open) => { if (!open && !busy) dismissImportPreview(); }}>
         {preview && (
           <AlertDialogContent>
             <AlertDialogHeader>

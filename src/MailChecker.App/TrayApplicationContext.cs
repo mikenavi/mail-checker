@@ -848,17 +848,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 sendTestNotificationAsync: SendTestNotificationAsync);
         }
 
-        if (!_mainForm.Visible)
-        {
-            _mainForm.Show();
-        }
-
-        if (_mainForm.WindowState == FormWindowState.Minimized)
-        {
-            _mainForm.WindowState = FormWindowState.Normal;
-        }
-
-        _mainForm.Activate();
+        _mainForm.ShowAndFocus();
     }
 
     private void ExitApplication()

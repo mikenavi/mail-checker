@@ -37,6 +37,7 @@ internal sealed class LinuxMainWindow : IDisposable
     private readonly IAppLogger _logger;
     private readonly EmbeddedWebAssets _assets;
     private readonly WebViewBridge _bridge;
+    private readonly WebViewIdleReleaseController _lifecycle;
     private readonly Action _onQuitApplication;
     private readonly List<(IntPtr Instance, nuint HandlerId)> _webViewSignals = new();
     private readonly List<(IntPtr Instance, nuint HandlerId)> _fallbackSignals = new();
@@ -85,6 +86,7 @@ internal sealed class LinuxMainWindow : IDisposable
             resourcePrefix: EmbeddedWebAssets.LinuxResourcePrefix,
             allowedScheme: EmbeddedWebAssets.LinuxScheme);
 
+        WebViewIdleReleaseController? lifecycle = null;
         _bridge = new WebViewBridge(
             initialSettings: initialSettings,
             initialState: initialState,
@@ -101,10 +103,16 @@ internal sealed class LinuxMainWindow : IDisposable
             dispatchToUi: GLibNative.PostToMainLoop,
             chooseBackupFile: export => Task.FromResult(ChooseBackupFile(export)),
             updateChecker: updateChecker,
-            sendTestNotificationAsync: sendTestNotificationAsync);
+            sendTestNotificationAsync: sendTestNotificationAsync,
+            onRetentionStateChanged: () => lifecycle?.NotifyRetentionStateChanged());
+
+        _lifecycle = new WebViewIdleReleaseController(
+            isRetentionActive: () => _bridge.ShouldRetainWebView,
+            onReleaseRequested: OnIdleReleaseRequested,
+            trayAvailable: _trayAvailable);
+        lifecycle = _lifecycle;
 
         BuildGtkWindow();
-        InitializeContent();
     }
 
     /// <summary>
@@ -128,6 +136,9 @@ internal sealed class LinuxMainWindow : IDisposable
             return;
         }
 
+        _lifecycle.OnWindowShown();
+        EnsureWebViewActive();
+
         GtkNative.gtk_widget_show_all(_window);
         GtkNative.gtk_window_deiconify(_window);
         GtkNative.gtk_window_present(_window);
@@ -141,6 +152,10 @@ internal sealed class LinuxMainWindow : IDisposable
         }
 
         GtkNative.gtk_widget_hide(_window);
+        if (_trayAvailable && !_allowClose)
+        {
+            _lifecycle.OnWindowHiddenToTray();
+        }
     }
 
     public void UpdateTrayAvailability(bool trayAvailable)
@@ -151,6 +166,7 @@ internal sealed class LinuxMainWindow : IDisposable
         }
 
         _trayAvailable = trayAvailable;
+        _lifecycle.SetTrayAvailable(_trayAvailable);
         _bridge.UpdateHostCapabilities(new WebViewHostCapabilities("linux", _trayAvailable, CanExitFromWindow: true));
     }
 
@@ -279,6 +295,35 @@ internal sealed class LinuxMainWindow : IDisposable
         _windowDeleteSignalId = GLibNative.ConnectSignal(_window, "delete-event", onDeleteEvent);
     }
 
+    private void EnsureWebViewActive()
+    {
+        if (_disposed || _window == IntPtr.Zero || _webView != IntPtr.Zero)
+        {
+            return;
+        }
+
+        InitializeContent();
+    }
+
+    private void OnIdleReleaseRequested(long releaseToken)
+    {
+        GLibNative.PostToMainLoop(() =>
+        {
+            if (_disposed || _allowClose || IsVisible)
+            {
+                return;
+            }
+
+            if (!_lifecycle.TryConsumeRelease(releaseToken))
+            {
+                return;
+            }
+
+            DetachWebView(notifyLifecycleDetached: false);
+            _logger.Info("WebKitGTK view released after hiding settings window to tray.");
+        });
+    }
+
     private void InitializeContent()
     {
         ClearFallbackPanel();
@@ -361,6 +406,7 @@ internal sealed class LinuxMainWindow : IDisposable
             GtkNative.gtk_widget_show_all(_rootContainer);
 
             _crashReloadAttempts = 0;
+            _lifecycle.OnWebViewAttached();
             WebKitNative.webkit_web_view_load_uri(_webView, EmbeddedWebAssets.LinuxEntryUrl);
             _logger.Info($"WebKitGTK initialized ({WebKitNative.LoadedLibraryName}).");
         }
@@ -563,7 +609,8 @@ internal sealed class LinuxMainWindow : IDisposable
         _logger.Error($"WebKitGTK web process terminated (reason={reason}).");
         _bridge.ResetUiReady();
 
-        if (_disposed || _webView != webView)
+        var failedSession = _activeSession;
+        if (_disposed || _webView != webView || failedSession is null || failedSession.Detached)
         {
             return;
         }
@@ -577,7 +624,7 @@ internal sealed class LinuxMainWindow : IDisposable
 
         GLibNative.PostToMainLoop(() =>
         {
-            if (!_disposed)
+            if (!_disposed && !failedSession.Detached && ReferenceEquals(_activeSession, failedSession))
             {
                 DetachWebView();
                 ShowFallbackPanel(FallbackKind.ProcessExited);
@@ -649,10 +696,19 @@ internal sealed class LinuxMainWindow : IDisposable
             return;
         }
 
+        var targetSession = _activeSession;
+        if (targetSession is null || targetSession.Detached)
+        {
+            return;
+        }
+
         var script = BuildReceiveScript(json);
         GLibNative.PostToMainLoop(() =>
         {
-            if (_disposed || _webView == IntPtr.Zero)
+            if (_disposed ||
+                _webView == IntPtr.Zero ||
+                targetSession.Detached ||
+                !ReferenceEquals(_activeSession, targetSession))
             {
                 return;
             }
@@ -670,7 +726,7 @@ internal sealed class LinuxMainWindow : IDisposable
 
         if (_trayAvailable)
         {
-            GtkNative.gtk_widget_hide(_window);
+            HideWindow();
         }
     }
 
@@ -683,7 +739,7 @@ internal sealed class LinuxMainWindow : IDisposable
 
         if (_trayAvailable)
         {
-            GtkNative.gtk_widget_hide(_window);
+            HideWindow();
             return 1;
         }
 
@@ -787,8 +843,13 @@ internal sealed class LinuxMainWindow : IDisposable
         }
     }
 
-    private void DetachWebView()
+    private void DetachWebView(bool notifyLifecycleDetached = true)
     {
+        if (notifyLifecycleDetached)
+        {
+            _lifecycle.OnWebViewDetached();
+        }
+
         _bridge.ResetUiReady();
 
         if (_activeSession is not null)
@@ -818,15 +879,7 @@ internal sealed class LinuxMainWindow : IDisposable
             _webView = IntPtr.Zero;
 
             WebKitNative.webkit_web_view_stop_loading(view);
-
-            if (_rootContainer != IntPtr.Zero)
-            {
-                GtkNative.gtk_container_remove(_rootContainer, view);
-            }
-            else
-            {
-                GtkNative.gtk_widget_destroy(view);
-            }
+            GtkNative.gtk_widget_destroy(view);
         }
 
         if (_webContext != IntPtr.Zero)
@@ -863,8 +916,9 @@ internal sealed class LinuxMainWindow : IDisposable
         _disposed = true;
         _allowClose = true;
 
+        _lifecycle.Dispose();
         ClearFallbackPanel();
-        DetachWebView();
+        DetachWebView(notifyLifecycleDetached: false);
         _bridge.Dispose();
 
         if (_window != IntPtr.Zero)

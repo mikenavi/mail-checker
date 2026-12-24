@@ -8,6 +8,7 @@ namespace MailChecker.Linux.Platform;
 internal interface ISecretServiceBackend : IDisposable
 {
     bool IsAvailable { get; }
+    bool IsLibraryMissing => false;
     void Store(IReadOnlyDictionary<string, string> attributes, string label, string password);
     bool TryLookup(IReadOnlyDictionary<string, string> attributes, out string? password);
     void Clear(IReadOnlyDictionary<string, string> attributes);
@@ -96,6 +97,11 @@ public sealed class LinuxSecretServiceCredentialStore : ICredentialStore, IDispo
 
     private void EnsureAvailable()
     {
+        if (_backend.IsLibraryMissing)
+        {
+            throw new SecretStoreException(AppStrings.SecretServiceLibraryMissing());
+        }
+
         if (!_backend.IsAvailable)
         {
             throw new SecretStoreException(AppStrings.SecretServiceUnavailable());
@@ -115,6 +121,7 @@ public sealed class LinuxSecretServiceCredentialStore : ICredentialStore, IDispo
         }
 
         public bool IsAvailable => _libraryPresent && !_disposed;
+        public bool IsLibraryMissing => !_libraryPresent;
 
         public void Store(IReadOnlyDictionary<string, string> attributes, string label, string password)
         {
