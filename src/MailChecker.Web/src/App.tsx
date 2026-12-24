@@ -79,7 +79,7 @@ const EMPTY_STATE: AggregatedMailStateDto = {
 
 export default function App() {
   const [bootstrapped, setBootstrapped] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.3.0");
+  const [appVersion, setAppVersion] = useState("1.4.0");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<GlobalSettingsDto>(DEFAULT_SETTINGS);
   const [host, setHost] = useState<HostCapabilitiesDto>(() =>

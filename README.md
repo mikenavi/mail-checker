@@ -29,7 +29,7 @@ Prebuilt Windows and Linux binaries are published automatically on [**GitHub Rel
 ### Installation and Running (Windows 10/11)
 
 1. **Recommended — Windows Installer (`MailChecker-Setup-<version>-win-x64.exe`, no manual PowerShell):**
-   - Download and run `MailChecker-Setup-1.3.0-win-x64.exe`.
+   - Download and run `MailChecker-Setup-1.4.0-win-x64.exe`.
    - Installs the self-contained build (with bundled .NET 10) for the current user into `%LocalAppData%\Programs\MailChecker\MailChecker.exe` and creates a Start Menu shortcut (plus an optional Desktop shortcut).
    - Automatically checks whether **Microsoft Edge WebView2 Runtime (Evergreen)** is installed; if missing, Setup downloads and installs the official Microsoft Evergreen WebView2 Runtime as part of installation.
    - **Upgrades:** Run the newer `MailChecker-Setup-<version>-win-x64.exe` directly. Setup gracefully stops a running Mail Checker instance via `--exit` (never force-killing), updates `%LocalAppData%\Programs\MailChecker\MailChecker.exe`, updates an already-enabled autostart path, and preserves all settings in `%LocalAppData%\MailChecker` and app passwords in Windows Credential Manager (`MailChecker:mailbox:*`). There is no background auto-updater on startup; use **Check for updates** in Settings whenever you want to check for a newer release.
@@ -47,22 +47,22 @@ Prebuilt Windows and Linux binaries are published automatically on [**GitHub Rel
 
 - **Debian / Ubuntu (`amd64` `.deb` package — recommended on Debian-based distros):**
   ```bash
-  sudo apt install ./mailchecker_1.3.0_amd64.deb
+  sudo apt install ./mailchecker_1.4.0_amd64.deb
   ```
   `apt` automatically installs the required desktop runtime libraries (GLib, GdkPixbuf, GTK 3, WebKit2GTK 4.1 or 4.0, `libsecret-1-0`, OpenSSL, CA certificates, and `xdg-utils`). Launch **Mail Checker** from your application menu or run `mailchecker`.
 - **Fedora / RHEL-compatible / openSUSE (`x86_64` `.rpm` package — recommended on RPM distros):**
   ```bash
   # Fedora / RHEL / AlmaLinux / Rocky Linux:
-  sudo dnf install ./mailchecker-1.3.0-1.x86_64.rpm
+  sudo dnf install ./mailchecker-1.4.0-1.x86_64.rpm
 
   # openSUSE:
-  sudo zypper install ./mailchecker-1.3.0-1.x86_64.rpm
+  sudo zypper install ./mailchecker-1.4.0-1.x86_64.rpm
   ```
   `dnf` / `zypper` automatically resolves GTK 3, WebKit2GTK, `libsecret`, OpenSSL, CA certificates, and `xdg-utils` via shared-library and package dependencies. The single-file binary is packaged unstripped and verified byte-for-byte.
 - **Portable archive (`.tar.gz`, any x64 Linux distribution):**
   ```bash
-  tar -xzf mailchecker-1.3.0-linux-x64.tar.gz
-  cd mailchecker-1.3.0-linux-x64
+  tar -xzf mailchecker-1.4.0-linux-x64.tar.gz
+  cd mailchecker-1.4.0-linux-x64
   ./mailchecker
   ```
   To add an application menu entry, Freedesktop icons, and `~/.local/bin/mailchecker` symlink for the current user, run `./install-user.sh` (or `./install-user.sh --uninstall` to remove it later without touching settings or passwords). If launched from a desktop menu with missing system libraries, Mail Checker displays a localized desktop diagnostic dialog/notification with exact install commands instead of failing silently.
@@ -74,7 +74,7 @@ Before running, verify the integrity of the downloaded file against `SHA256SUMS`
 
 - **Windows (PowerShell):**
   ```powershell
-  Get-FileHash .\MailChecker-Setup-1.3.0-win-x64.exe -Algorithm SHA256
+  Get-FileHash .\MailChecker-Setup-1.4.0-win-x64.exe -Algorithm SHA256
   # or for portable / compact builds:
   Get-FileHash .\MailChecker-Standalone.exe -Algorithm SHA256
   Get-FileHash .\MailChecker.exe -Algorithm SHA256
@@ -111,7 +111,7 @@ Release Windows installers and executables (`MailChecker-Setup-<version>-win-x64
   - When starting minimized to the tray (or when mailboxes are already configured), the embedded WebView is not created until you open the settings window.
   - When you close the settings window to the tray (or macOS menu bar), the embedded WebView (WebView2 / WebKitGTK / WKWebView) is released automatically after a 20-second idle delay and lazily recreated on next open — freeing renderer/GPU memory while background IMAP monitoring, tray updates, notifications, and session history continue uninterrupted.
   - Unsaved mailbox drafts, password input, open confirmation/file dialogs, active operations (saving, testing connection, update checks, backup import/export), and pending tray commands automatically defer release so nothing is lost and secrets are never written to disk.
-- **Distribution (`v1.3.0`) and separation of app and data**:
+- **Distribution (`v1.4.0`) and separation of app and data**:
   - Windows offers a one-click Inno Setup installer (`MailChecker-Setup-<version>-win-x64.exe`, self-contained with automatic WebView2 check/install), plus portable self-contained `MailChecker-Standalone.exe` and compact framework-dependent `MailChecker.exe` — with no background auto-updater on startup.
   - The canonical installation path is `%LocalAppData%\Programs\MailChecker\MailChecker.exe` (while `MailChecker-Standalone.exe` can also be run directly under its own filename), and user data remains separate in `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`) and **Windows Credential Manager** (`MailChecker:mailbox:<id>`).
   - When moving the EXE, an already enabled autostart entry at `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` is automatically updated by the primary instance to the current path with `--minimized`; a disabled autostart setting is never enabled automatically, and a secondary instance cannot hijack the registry entry.
@@ -158,7 +158,7 @@ See the [development guide](docs/DEVELOPMENT.md) for a first build, focused test
   workflows/release.yml                 # GitHub Actions: build, test, package, and publish Windows + Linux releases on v* tags
 CHANGELOG.md                            # Release changelog (source of truth for GitHub Release notes)
 MailChecker.sln
-Directory.Build.props                   # Shared build settings and explicit version 1.3.0
+Directory.Build.props                   # Shared build settings and explicit version 1.4.0
 packaging/
   windows/MailChecker.iss               # Inno Setup 6 installer definition (self-contained + Evergreen WebView2 check/install)
 scripts/
@@ -273,7 +273,7 @@ node scripts/generate-third-party-notices.mjs --output publish/release/THIRD_PAR
 powershell -ExecutionPolicy Bypass -File .\scripts\windows-package.ps1
 ```
 
-*(In GitHub Actions, pushing a `v*` tag such as `v1.3.0` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which validates version metadata and `CHANGELOG.md`, builds the Web frontend and runs `.NET 10` tests on both Windows and Linux, publishes and smoke-tests `MailChecker-Setup-<version>-win-x64.exe`, `MailChecker-Standalone.exe`, and `MailChecker.exe`, builds and verifies Linux `.tar.gz`, `.deb`, and `.rpm` via `scripts/linux-package.sh`, generates `THIRD_PARTY_NOTICES.md` and combined `SHA256SUMS`, extracts release notes from `CHANGELOG.md` via `scripts/extract-release-notes.mjs`, and publishes all release assets to GitHub Releases. Running the workflow manually via `workflow_dispatch` uploads the full combined release bundle as a dry-run artifact without creating a GitHub Release.)*
+*(In GitHub Actions, pushing a `v*` tag such as `v1.4.0` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which validates version metadata and `CHANGELOG.md`, builds the Web frontend and runs `.NET 10` tests on both Windows and Linux, publishes and smoke-tests `MailChecker-Setup-<version>-win-x64.exe`, `MailChecker-Standalone.exe`, and `MailChecker.exe`, builds and verifies Linux `.tar.gz`, `.deb`, and `.rpm` via `scripts/linux-package.sh`, generates `THIRD_PARTY_NOTICES.md` and combined `SHA256SUMS`, extracts release notes from `CHANGELOG.md` via `scripts/extract-release-notes.mjs`, and publishes all release assets to GitHub Releases. Running the workflow manually via `workflow_dispatch` uploads the full combined release bundle as a dry-run artifact without creating a GitHub Release.)*
 
 ### 5. Installing and Updating on Windows (Current User)
 

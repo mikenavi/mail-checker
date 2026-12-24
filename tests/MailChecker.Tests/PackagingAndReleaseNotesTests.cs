@@ -170,7 +170,7 @@ public sealed class PackagingAndReleaseNotesTests
         Assert.Contains("scripts/windows-package.ps1", ciYml, StringComparison.Ordinal);
 
         // CHANGELOG.md contains all release sections without installation boilerplate.
-        foreach (var heading in new[] { "## [Unreleased]", "## [macos-v1.3.0-exp.1]", "## [v1.3.0]", "## [v1.2.0]", "## [v1.1.0]" })
+        foreach (var heading in new[] { "## [Unreleased]", "## [v1.4.0]", "## [macos-v1.3.0-exp.1]", "## [v1.3.0]", "## [v1.2.0]", "## [v1.1.0]" })
         {
             Assert.Contains(heading, changelog, StringComparison.Ordinal);
         }
@@ -197,6 +197,14 @@ public sealed class PackagingAndReleaseNotesTests
         Assert.Equal(0, v110.ExitCode);
         Assert.Contains("blob/v1.1.0/README.md)", v110.StdOut, StringComparison.Ordinal);
         Assert.DoesNotContain("docs/LINUX.md", v110.StdOut, StringComparison.Ordinal);
+
+        // Valid v1.4.0 extraction includes changelog content + short docs/compare footer against v1.3.0.
+        var v140 = RunNodeScript(nodePath, repoRoot, scriptPath, "--tag", "v1.4.0");
+        Assert.Equal(0, v140.ExitCode);
+        Assert.Contains("MailChecker-Setup-1.4.0-win-x64.exe", v140.StdOut, StringComparison.Ordinal);
+        Assert.Contains("blob/v1.4.0/README.md)", v140.StdOut, StringComparison.Ordinal);
+        Assert.Contains("compare/v1.3.0...v1.4.0", v140.StdOut, StringComparison.Ordinal);
+        Assert.DoesNotContain("## [v1.3.0]", v140.StdOut, StringComparison.Ordinal);
 
         // Valid v1.3.0 extraction includes changelog content + short docs/compare footer, no install boilerplate.
         var v130 = RunNodeScript(nodePath, repoRoot, scriptPath, "--tag", "v1.3.0");

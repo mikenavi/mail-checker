@@ -534,7 +534,7 @@ class MailCheckerBridge {
       state: this.buildPreviewState(),
       pendingAction: null,
       host: getDefaultHostCapabilities(),
-      appVersion: "1.3.0",
+      appVersion: "1.4.0",
     };
   }
 

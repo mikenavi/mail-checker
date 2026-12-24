@@ -6,14 +6,17 @@ GitHub Releases use the matching version section from this file as release notes
 
 ## [Unreleased]
 
+## [v1.4.0] - 2026-12-24
+
 ### Added
-- Windows x64 Inno Setup installer (`MailChecker-Setup-<version>-win-x64.exe`) bundling the self-contained .NET 10 build, automatic Evergreen WebView2 Runtime detection and installation when missing, Start Menu and optional Desktop shortcuts, and graceful in-place upgrades via `--exit` preserving settings and Windows Credential Manager passwords.
+- Windows `x64` Inno Setup installer (`MailChecker-Setup-1.4.0-win-x64.exe`) bundling the self-contained `.NET 10` build, automatic Evergreen WebView2 Runtime detection and installation when missing, Start Menu and optional Desktop shortcuts, and graceful in-place upgrades via `--exit` preserving settings and Windows Credential Manager passwords.
 - Linux `x86_64` `.rpm` package for Fedora, RHEL-compatible, and openSUSE distributions with automatic dependency resolution and unstripped `.NET` single-file preservation.
 - Localized (EN/RU) Linux desktop startup diagnostics displaying missing system libraries and distribution-specific install commands via `zenity`, `kdialog`, `notify-send`, or `xmessage` instead of failing silently when launched from a desktop menu.
+- Experimental native macOS 14+ menu bar host (`MailChecker.Mac`) and dedicated macOS DMG build/verification workflow merged into `main`.
 - Automated GitHub Release notes extraction from `CHANGELOG.md` (`scripts/extract-release-notes.mjs`) for Windows/Linux and macOS release workflows.
 
 ### Changed
-- Release the embedded WebView after the settings window stays hidden to the tray/menu bar for 20 seconds on Windows, Linux, and macOS, while keeping background IMAP monitoring, unsaved drafts, password input, open dialogs, active operations, and pending tray commands intact.
+- Release the embedded WebView after the settings window stays hidden to the tray/menu bar for 20 seconds on Windows, Linux, and macOS (and skip creating WebView on minimized tray startup), cutting idle memory significantly while keeping background IMAP monitoring, unsaved drafts, password input, open dialogs, active operations, and pending tray commands intact.
 - Applied rounded Windows 11 DWM popup corners and matching borders across all tray menus and submenus (with square border fallback on Windows 10), and aligned Linux X11 GTK tray menus with the same rounded style.
 - Declared explicit GLib and GdkPixbuf dependencies in the Linux `.deb` package and added byte-for-byte binary integrity checks across all Linux packages.
 

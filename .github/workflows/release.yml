@@ -621,6 +621,48 @@ jobs:
 
           gh "${GH_ARGS[@]}"
 
+      - name: Sync existing GitHub Release notes from CHANGELOG.md
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+
+          TAGS="$(node -e '
+            const fs = require("node:fs");
+            const raw = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n");
+            const re = /^##\s+\[([^\]]+)\]/gm;
+            let m;
+            while ((m = re.exec(raw)) !== null) {
+              const tag = m[1].trim();
+              if (/^(v|macos-v)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(tag)) {
+                console.log(tag);
+              }
+            }
+          ')"
+
+          while IFS= read -r tag; do
+            [[ -z "${tag}" || "${tag}" == "${RELEASE_TAG}" ]] && continue
+            if ! current_body="$(gh release view "${tag}" --json body --jq .body 2>/dev/null)"; then
+              echo "Skipping ${tag}: no published GitHub Release found."
+              continue
+            fi
+
+            notes_file="publish/sync-notes-${tag}.md"
+            node scripts/extract-release-notes.mjs --tag "${tag}" --output "${notes_file}"
+
+            normalized_current="$(printf '%s' "${current_body}" | sed -e 's/\r$//' | awk '{lines[NR]=$0} END{n=NR; while(n>0 && lines[n]=="") n--; for(i=1;i<=n;i++) print lines[i]}')"
+            normalized_expected="$(sed -e 's/\r$//' "${notes_file}" | awk '{lines[NR]=$0} END{n=NR; while(n>0 && lines[n]=="") n--; for(i=1;i<=n;i++) print lines[i]}')"
+
+            if [[ "${normalized_current}" == "${normalized_expected}" ]]; then
+              echo "Release notes already up to date for ${tag}."
+            else
+              echo "Updating GitHub Release notes for ${tag} from CHANGELOG.md..."
+              gh release edit "${tag}" --notes-file "${notes_file}"
+            fi
+          done <<< "${TAGS}"
+
       - name: Upload combined release bundle artifact (manual dry-run only)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4

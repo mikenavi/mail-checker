@@ -5,11 +5,11 @@
 ; user settings (%LocalAppData%\MailChecker) and Windows Credential Manager passwords.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.3.0"
+  #define MyAppVersion "1.4.0"
 #endif
 
 #ifndef MyAppNumericVersion
-  #define MyAppNumericVersion "1.3.0.0"
+  #define MyAppNumericVersion "1.4.0.0"
 #endif
 
 #ifndef MySourceExe
