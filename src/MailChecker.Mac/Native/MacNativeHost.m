@@ -539,12 +539,9 @@ static McMacHostController *gHost = nil;
     }
 
     // Mirror only our own custom scheme origin (or "null" for ES module fetches on custom schemes).
-    NSString *reqOrigin = urlSchemeTask.request.allHTTPHeaderFields[@"Origin"];
-    NSString *allowOrigin = @"mailchecker://app.mailchecker.local";
-    if ([reqOrigin isEqualToString:@"null"] ||
-        [reqOrigin caseInsensitiveCompare:@"mailchecker://app.mailchecker.local"] == NSOrderedSame) {
-        allowOrigin = reqOrigin;
-    }
+    NSString *reqOrigin = [urlSchemeTask.request valueForHTTPHeaderField:@"Origin"];
+    // The main document normally has no Origin. Never put nil into the response headers.
+    NSString *allowOrigin = [reqOrigin isEqualToString:@"null"] ? @"null" : @"mailchecker://app.mailchecker.local";
 
     NSDictionary<NSString *, NSString *> *headers = @{
         @"Content-Type": mime,

@@ -1,6 +1,6 @@
 # Mail Checker for macOS — Experimental (AppKit + WKWebView)
 
-> **Experimental port:** macOS builds are automatically built, unit-tested, packaged into DMG images, and smoke-tested on real Apple Silicon (`macos-15`) and Intel (`macos-15-intel`) GitHub Actions runners. However, experimental DMGs are **ad-hoc signed and NOT notarized by Apple**, and **manual verification on real Mac hardware is required** before treating macOS as production-ready.
+> **Experimental port:** macOS builds are automatically built, unit-tested, packaged into DMG images, and smoke-tested on real Apple Silicon (`macos-latest`) and Intel (`macos-15-intel`) GitHub Actions runners. However, experimental DMGs are **ad-hoc signed and NOT notarized by Apple**, and **manual verification on real Mac hardware is required** before treating macOS as production-ready.
 
 The macOS host (`src/MailChecker.Mac`) reuses `MailChecker.Core` (.NET 10, MailKit IMAP TLS/IDLE, notifications engine, settings backup, manual update checks), the shared `MailChecker.Web` React/shadcn UI (themes and EN/RU localization), and `WebViewBridge`. Platform integration is isolated in `MailChecker.Mac` with a small Objective-C AppKit/WKWebView/Keychain native host (`Native/MacNativeHost.m`) compiled only on macOS, so Windows and Linux builds never depend on Apple SDKs, Xcode, or macOS workloads.
 
@@ -104,7 +104,7 @@ When `MACOS_SIGN_IDENTITY` is non-`-`, the scripts automatically apply Hardened 
 
 [`.github/workflows/macos.yml`](../.github/workflows/macos.yml) is kept completely separate from [`.github/workflows/release.yml`](../.github/workflows/release.yml) so experimental macOS builds never block or affect Windows/Linux releases:
 
-- **Automatic branch verification**: runs on every branch push (`push.branches: ['**']`) on both `macos-15` (Apple Silicon) and `macos-15-intel` (Intel), executes full `.NET 10` tests, packages both DMGs, runs sterile DMG smoke checks, verifies `SHA256SUMS.macos`, and uploads the `mailchecker-macos-experimental-dmg` workflow artifact.
+- **Automatic branch verification**: runs on every branch push (`push.branches: ['**']`) on both `macos-latest` (Apple Silicon) and `macos-15-intel` (Intel), executes full `.NET 10` tests, packages both DMGs, runs sterile DMG smoke checks, verifies `SHA256SUMS.macos`, and uploads the `mailchecker-macos-experimental-dmg` workflow artifact.
 - **Manual run (`workflow_dispatch`)**: supports `publish_mode = none` (artifacts only), `attach-to-release` (uploads experimental DMGs + `SHA256SUMS.macos` to an existing release without modifying Windows/Linux assets), or `create-prerelease` (creates a separate `macos-v*` experimental GitHub prerelease).
 - **Experimental macOS tags**: pushing a `macos-v*` tag (for example `macos-v1.3.0-exp.1`, which does not trigger `release.yml`'s `v*` filter) builds, verifies, and publishes a dedicated experimental GitHub prerelease.
 

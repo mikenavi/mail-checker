@@ -165,7 +165,7 @@ jobs:
       matrix:
         include:
           - name: Apple Silicon (arm64)
-            runs_on: macos-15
+            runs_on: macos-latest
             arch: arm64
             rid: osx-arm64
             expected_uname: arm64
@@ -274,7 +274,7 @@ jobs:
             --source-date-epoch "${SOURCE_DATE_EPOCH}" \
             --sign-identity "${MACOS_SIGN_IDENTITY}" \
             --output-dir "publish/macos-${{ matrix.arch }}-release" 2>&1 | tee "$RUNNER_TEMP/package.log" || {
-            tail -15 "$RUNNER_TEMP/package.log" | sed 's/^/::error::/'
+            tail -9 "$RUNNER_TEMP/package.log" | sed 's/^/::error::/'
             exit 1
           }
 
