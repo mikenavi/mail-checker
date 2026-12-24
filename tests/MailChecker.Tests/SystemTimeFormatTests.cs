@@ -37,6 +37,15 @@ public sealed class SystemTimeFormatTests
         Assert.True(customInfo.PadHour);
         Assert.Equal("00:46", SystemTimeFormat.FormatShortTime(new DateTimeOffset(2026, 12, 25, 0, 46, 0, TimeSpan.Zero), customInfo));
         Assert.Equal("08:00", SystemTimeFormat.FormatMorningTime(customInfo));
+
+        // Simulates ICU 72+ / CLDR 42+ (Ubuntu 24.04, macOS 15) narrow no-break space before AM/PM.
+        var usCldrNnbsp = (CultureInfo)CultureInfo.GetCultureInfo("en-US").Clone();
+        usCldrNnbsp.DateTimeFormat.ShortTimePattern = "h:mm\u202Ftt";
+        var nnbspInfo = SystemTimeFormat.FromCulture(usCldrNnbsp);
+        Assert.False(nnbspInfo.Use24Hour);
+        Assert.False(nnbspInfo.PadHour);
+        Assert.Equal("12:46 AM", SystemTimeFormat.FormatShortTime(new DateTimeOffset(2026, 12, 25, 0, 46, 0, TimeSpan.Zero), nnbspInfo));
+        Assert.Equal("8:00 AM", SystemTimeFormat.FormatMorningTime(nnbspInfo));
     }
 
     [Theory]

@@ -267,16 +267,18 @@ function formatLocalTimeWithSystemFormat(
       ? { hour, minute: "2-digit", second: "2-digit", hourCycle }
       : { hour, minute: "2-digit", hourCycle };
     const key = `t|${locale ?? ""}|${hour}|${hourCycle}|${includeSeconds ? 1 : 0}`;
-    return getCachedFormatter(locale, options, key).format(date);
+    return getCachedFormatter(locale, options, key)
+      .format(date)
+      .replace(/[\u202F\u00A0]/g, " ");
   }
 
   // Standalone browser preview fallback (no native host): use OS/browser default locale.
   const options: Intl.DateTimeFormatOptions = includeSeconds
     ? { hour: "2-digit", minute: "2-digit", second: "2-digit" }
     : { hour: "2-digit", minute: "2-digit" };
-  return getCachedFormatter(undefined, options, `t|default|${includeSeconds ? 1 : 0}`).format(
-    date
-  );
+  return getCachedFormatter(undefined, options, `t|default|${includeSeconds ? 1 : 0}`)
+    .format(date)
+    .replace(/[\u202F\u00A0]/g, " ");
 }
 
 export function formatShortLocalTime(

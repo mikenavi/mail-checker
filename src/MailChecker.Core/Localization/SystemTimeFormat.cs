@@ -217,7 +217,7 @@ public static class SystemTimeFormat
     {
         var effective = format ?? GetCurrent();
         var dtf = BuildDateTimeFormatInfo(effective);
-        return localTime.ToString(effective.ShortTimePattern, dtf);
+        return NormalizeSpace(localTime.ToString(effective.ShortTimePattern, dtf));
     }
 
     public static string FormatMorningTime(SystemTimeFormatInfo? format = null)
@@ -231,8 +231,11 @@ public static class SystemTimeFormat
         var effective = format ?? GetCurrent();
         var dtf = BuildDateTimeFormatInfo(effective);
         var pattern = DeriveMonthDayPattern(effective.ShortDatePattern);
-        return localTime.ToString(pattern, dtf);
+        return NormalizeSpace(localTime.ToString(pattern, dtf));
     }
+
+    private static string NormalizeSpace(string value) =>
+        value.Replace('\u202F', ' ').Replace('\u00A0', ' ');
 
     public static string DeriveMonthDayPattern(string? shortDatePattern)
     {
