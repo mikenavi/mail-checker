@@ -98,7 +98,7 @@ public static class AppStrings
 
     // General / App
     public static string AppName(string? language = null) =>
-        Pick(language, "Mail Checker", "Почтовая чекалка");
+        Pick(language, "Mail Checker", "Mail Checker");
 
     public static string UntitledMailbox(string? language = null) =>
         Pick(language, "Untitled", "Без названия");
@@ -274,12 +274,12 @@ public static class AppStrings
     public static string TrayStarting(string? language = null) =>
         Pick(language,
             "Mail Checker: starting…",
-            "Почтовая чекалка: запуск…");
+            "Mail Checker: запуск…");
 
     public static string TrayTooltipNoMailboxes(string? language = null) =>
         Pick(language,
             "Mail Checker: no mailboxes added",
-            "Почтовая чекалка: ящики не добавлены");
+            "Mail Checker: ящики не добавлены");
 
     public static string TrayTooltipPrefix(string? language = null) =>
         Pick(language, "Mail: ", "Почта: ");
@@ -462,7 +462,7 @@ public static class AppStrings
     // Update checker & trusted release links
     public static string UpdateStatusUpToDate(string currentVersion, string? language = null) =>
         Pick(language,
-            $"You have the latest stable version (v{currentVersion}).",
+            $"You are on the latest stable version (v{currentVersion}).",
             $"Установлена последняя стабильная версия (v{currentVersion}).");
 
     public static string UpdateStatusAvailable(string latestVersion, string? language = null) =>
@@ -583,12 +583,12 @@ public static class AppStrings
     public static string CredentialPasswordTooLarge(string? language = null) =>
         Pick(language,
             "Password exceeds the maximum size for Windows Credential Manager.",
-            "Пароль превышает максимальный размер хранилища Windows Credential Manager.");
+            "Пароль превышает максимальный размер хранилища Диспетчера учётных данных Windows.");
 
     public static string CredentialComment(string? language = null) =>
         Pick(language,
             "Mail Checker (IMAP app password)",
-            "Почтовая чекалка (IMAP пароль приложения)");
+            "Mail Checker (пароль приложения IMAP)");
 
     public static string CredentialSaveFailed(int errorCode, string? language = null) =>
         Pick(language,
@@ -613,7 +613,7 @@ public static class AppStrings
     public static string SecretServiceLibraryMissing(string? language = null) =>
         Pick(language,
             "System keyring library (libsecret-1.so.0) is not installed. Install the libsecret package for your distribution (for example, libsecret-1-0 on Debian/Ubuntu/openSUSE or libsecret on Fedora/Arch) and restart Mail Checker. Plaintext password storage is disabled.",
-            "Библиотека системной связки ключей (libsecret-1.so.0) не установлена. Установите пакет libsecret для вашего дистрибутива (например, libsecret-1-0 в Debian/Ubuntu/openSUSE или libsecret в Fedora/Arch) и перезапустите Почтовую чекалку. Хранение паролей в открытом виде отключено.");
+            "Библиотека системной связки ключей (libsecret-1.so.0) не установлена. Установите пакет libsecret для вашего дистрибутива (например, libsecret-1-0 в Debian/Ubuntu/openSUSE или libsecret в Fedora/Arch) и перезапустите Mail Checker. Хранение паролей в открытом виде отключено.");
 
     public static string SecretServiceSaveFailed(string? details = null, string? language = null) =>
         string.IsNullOrWhiteSpace(details)
@@ -832,26 +832,26 @@ public static class AppStrings
     public static string LinuxStartupMissingLibsTitle(string? language = null) =>
         Pick(language,
             "Mail Checker cannot start: missing system libraries",
-            "Не удалось запустить Почтовую чекалку: отсутствуют системные библиотеки");
+            "Не удалось запустить Mail Checker: отсутствуют системные библиотеки");
 
     public static string LinuxStartupMissingLibsBody(string missingList, string installHint, string? language = null) =>
         Pick(language,
             $"Mail Checker requires the following Linux desktop libraries that are not installed on this system:\n{missingList}\n\n" +
             $"Install the missing packages using your distribution's package manager:\n{installHint}\n\n" +
             "Alternatively, install the native .deb (Debian/Ubuntu) or .rpm (Fedora/openSUSE) package so system dependencies are resolved automatically.",
-            $"Для запуска Почтовой чекалки требуются следующие системные библиотеки Linux, которые не найдены в системе:\n{missingList}\n\n" +
+            $"Для запуска Mail Checker требуются следующие системные библиотеки Linux, которые не найдены в системе:\n{missingList}\n\n" +
             $"Установите недостающие пакеты через пакетный менеджер вашего дистрибутива:\n{installHint}\n\n" +
             "Также можно установить пакет .deb (Debian/Ubuntu) или .rpm (Fedora/openSUSE) — системные зависимости установятся автоматически.");
 
     public static string LinuxStartupNoDisplayTitle(string? language = null) =>
         Pick(language,
             "Mail Checker requires a graphical desktop session",
-            "Почтовой чекалке требуется графическая сессия");
+            "Для Mail Checker требуется графическая сессия");
 
     public static string LinuxStartupNoDisplayBody(string? language = null) =>
         Pick(language,
             "Mail Checker requires an active graphical desktop session (X11 or Wayland). Check DISPLAY / WAYLAND_DISPLAY and GTK 3 runtime libraries.",
-            "Для запуска Почтовой чекалки требуется активная графическая сессия (X11 или Wayland). Проверьте переменные DISPLAY / WAYLAND_DISPLAY и установленные библиотеки GTK 3.");
+            "Для запуска Mail Checker требуется активная графическая сессия (X11 или Wayland). Проверьте переменные DISPLAY / WAYLAND_DISPLAY и установленные библиотеки GTK 3.");
 
     public static string LinuxFallbackMissingDistDescription(string? language = null) =>
         Pick(language,

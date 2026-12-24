@@ -213,7 +213,7 @@ public sealed class UnreadNotificationEngineTests
     {
         var emptyState = new UnreadNotificationEngine().GetSnapshot();
         Assert.Equal("Mail Checker: no mailboxes added", UnreadNotificationEngine.FormatTrayTooltip(emptyState, AppLanguages.English));
-        Assert.Equal("Почтовая чекалка: ящики не добавлены", UnreadNotificationEngine.FormatTrayTooltip(emptyState, AppLanguages.Russian));
+        Assert.Equal("Mail Checker: ящики не добавлены", UnreadNotificationEngine.FormatTrayTooltip(emptyState, AppLanguages.Russian));
 
         var note = new MailIncreaseNotification(
             MailboxId: "g1",

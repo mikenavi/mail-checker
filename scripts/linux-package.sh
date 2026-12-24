@@ -796,7 +796,6 @@ cat > "${DESKTOP_FILE}" <<DESKTOP
 Type=Application
 Version=1.0
 Name=Mail Checker
-Name[ru]=Почтовая чекалка
 GenericName=IMAP Mail Notifier
 GenericName[ru]=Проверка почты IMAP
 Comment=Monitor multiple IMAP mail accounts from the system tray
@@ -862,7 +861,6 @@ cat > "${TAR_STAGE_ROOT}/share/applications/mailchecker.desktop" <<'EOF'
 Type=Application
 Version=1.0
 Name=Mail Checker
-Name[ru]=Почтовая чекалка
 GenericName=IMAP Mail Notifier
 GenericName[ru]=Проверка почты IMAP
 Comment=Monitor multiple IMAP mail accounts from the system tray
@@ -913,7 +911,6 @@ cat > "${DEB_ROOT}/usr/share/applications/mailchecker.desktop" <<'EOF'
 Type=Application
 Version=1.0
 Name=Mail Checker
-Name[ru]=Почтовая чекалка
 GenericName=IMAP Mail Notifier
 GenericName[ru]=Проверка почты IMAP
 Comment=Monitor multiple IMAP mail accounts from the system tray

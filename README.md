@@ -1,8 +1,8 @@
-# Mail Checker for Windows and Linux (.NET 10 + WebView2 / WebKitGTK)
+# Mail Checker
 
 [![Download latest release](https://img.shields.io/badge/Download-latest%20release-2ea44f?style=for-the-badge&logo=github)](https://github.com/mikenavi/mail-checker/releases/latest)
 
-Mail Checker monitors multiple IMAP accounts from the Windows or Linux system tray. It works with **Gmail**, **Yandex Mail**, **Mail.ru**, **Rambler**, and custom IMAP servers. Sign in with an app password and check mail even when your browser is closed.
+Mail Checker monitors multiple IMAP accounts from the system tray on Windows and Linux (with an experimental macOS menu bar port). It works with **Gmail**, **Yandex Mail**, **Mail.ru**, **Rambler**, and custom IMAP servers. Sign in with an app password and check mail even when your browser is closed.
 
 > **Linux users:** Prebuilt `.deb` (Debian/Ubuntu `amd64`), `.rpm` (Fedora / RHEL-compatible / openSUSE `x86_64`), and portable `.tar.gz` (`linux-x64`) packages are published on [**GitHub Releases**](https://github.com/mikenavi/mail-checker/releases/latest). See the [Linux guide](docs/LINUX.md) for installation, runtime dependencies, packaging, and desktop compatibility.
 >
@@ -96,13 +96,13 @@ Release Windows installers and executables (`MailChecker-Setup-<version>-win-x64
 
 ## Features
 
-- **System tray integration (`NotifyIcon`)**:
-  - Transparent origami-bird icon with no overlaid numbers: white in the normal state and red on error; a bottom-right dot indicates unread mail (orange for 1–9, red for 10+, hidden at 0) independently of errors.
+- **System tray and menu bar integration**:
+  - Transparent origami-bird icon with no overlaid numbers: neutral/white when idle and red on error; a bottom-right dot indicates unread mail (orange for 1–9, red for 10+, hidden at 0) independently of errors.
   - Compact tooltip on the tray icon showing an overall summary, active temporary pause status, and mailboxes with unread messages.
-  - Left-clicking immediately opens the mailbox list with unread counts (without hover tooltips on list items). Clicking again closes the list. Select a mailbox to open it in your browser.
+  - Left-clicking immediately opens the mailbox list with unread counts. Clicking again closes the list. Select a mailbox to open it in your browser.
   - Middle-clicking (pressing the scroll wheel) opens the first mailbox in order that has unread messages and a webmail URL. If none matches, it opens the mailbox list.
-  - Right-clicking opens the utility menu. The settings window is accessible via **Manage mailboxes…**, alongside language selection. Choose **Tray menu size** in Settings (Small by default, Medium, or Large).
-  - Manual refresh (**Check now**), quick toggles for sound and notifications, temporary **Pause alerts** (**For 1 hour** or **Until 08:00**) with one-click **Resume alerts**, Windows startup configuration, and clean shutdown (including graceful exit via `--exit`).
+  - Right-clicking opens the utility menu. The settings window is accessible via **Manage mailboxes…**, alongside language and theme selection. Choose **Tray menu size** in Settings (Small by default, Medium, or Large).
+  - Manual refresh (**Check now**), quick toggles for sound and notifications, temporary **Pause alerts** (**For 1 hour** or **Until 08:00**) with one-click **Resume alerts**, login autostart, and clean shutdown (including graceful exit via `--exit`).
 - **Settings backup** in Settings (gear in the upper-right corner):
   - Export saves a portable JSON file with mailbox order, connection settings, webmail links and global preferences. It includes email addresses and URLs in plain text. Keep it private. Stored app passwords and machine-specific sound paths are excluded.
   - Import a file created with **Export**. Review the counts and startup setting before choosing **Replace all**. This replaces the entire list and removes stored credentials for mailboxes that are no longer present. Cancel leaves everything unchanged.
@@ -115,7 +115,7 @@ Release Windows installers and executables (`MailChecker-Setup-<version>-win-x64
   - Windows offers a one-click Inno Setup installer (`MailChecker-Setup-<version>-win-x64.exe`, self-contained with automatic WebView2 check/install), plus portable self-contained `MailChecker-Standalone.exe` and compact framework-dependent `MailChecker.exe` — with no background auto-updater on startup.
   - The canonical installation path is `%LocalAppData%\Programs\MailChecker\MailChecker.exe` (while `MailChecker-Standalone.exe` can also be run directly under its own filename), and user data remains separate in `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`) and **Windows Credential Manager** (`MailChecker:mailbox:<id>`).
   - When moving the EXE, an already enabled autostart entry at `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` is automatically updated by the primary instance to the current path with `--minimized`; a disabled autostart setting is never enabled automatically, and a secondary instance cannot hijack the registry entry.
-- **Three settings themes (WebView2 + React + shadcn/ui) and full localization (EN / RU)**:
+- **Three settings themes and full localization (EN / RU)**:
   - In the **Theme** selector next to the language picker and in the tray menu, choose **Black** (default), **White**, or **Dark** (warm gray background). The selection persists across restarts.
   - Supports two languages: **English** (default, including legacy `settings.json` files without a `language` field) and **Russian**.
   - Instant language switching without restarting from the Settings screen (gear in the upper-right corner) or in the tray utility menu, fully synchronizing WebView2, the window title, fallback screen, tray, notifications, validation, and active IMAP statuses/errors. Custom mailbox names are never translated.
@@ -133,7 +133,7 @@ Release Windows installers and executables (`MailChecker-Setup-<version>-win-x64
   - Customizable webmail URL per mailbox (**From login** inserts `?authuser=...` for Gmail and `?x-email=...` for Mail.ru).
   - Test the connection directly in the mailbox editor before saving.
 - **Notifications, temporary pause, and testing**:
-  - Windows system notifications and sound alerts trigger only when the unread count **increases** (no false spikes on first launch or after temporary network drops).
+  - System notifications and sound alerts trigger only when the unread count **increases** (no false spikes on first launch or after temporary network drops).
   - Clicking a notification opens the corresponding mailbox in the system browser.
   - Mute notifications per mailbox or globally, or use **Temporary pause** from the tray menu or Settings to pause sound and system notifications **for 1 hour** or **until the next 08:00 local time** with one-click early resume. Temporary pause preserves your channel and per-mailbox preferences, survives app restarts, continues IMAP monitoring and unread counters, and avoids any burst of old alerts when resuming.
   - Use **Test notification** in Settings to immediately send a test system notification with sound via the native platform services without waiting for mail or changing any settings or unread counters.
@@ -273,7 +273,7 @@ node scripts/generate-third-party-notices.mjs --output publish/release/THIRD_PAR
 powershell -ExecutionPolicy Bypass -File .\scripts\windows-package.ps1
 ```
 
-*(In GitHub Actions, pushing a `v*` tag such as `v1.4.0` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which validates version metadata and `CHANGELOG.md`, builds the Web frontend and runs `.NET 10` tests on both Windows and Linux, publishes and smoke-tests `MailChecker-Setup-<version>-win-x64.exe`, `MailChecker-Standalone.exe`, and `MailChecker.exe`, builds and verifies Linux `.tar.gz`, `.deb`, and `.rpm` via `scripts/linux-package.sh`, generates `THIRD_PARTY_NOTICES.md` and combined `SHA256SUMS`, extracts release notes from `CHANGELOG.md` via `scripts/extract-release-notes.mjs`, and publishes all release assets to GitHub Releases. Running the workflow manually via `workflow_dispatch` uploads the full combined release bundle as a dry-run artifact without creating a GitHub Release.)*
+*(Pushing a `v*` tag such as `v1.4.0` runs [`.github/workflows/release.yml`](.github/workflows/release.yml) to build, test, package, verify checksums, and publish Windows and Linux releases using notes from `CHANGELOG.md`. Manual `workflow_dispatch` runs upload the combined bundle as a dry-run artifact.)*
 
 ### 5. Installing and Updating on Windows (Current User)
 

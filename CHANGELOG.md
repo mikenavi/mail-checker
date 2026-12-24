@@ -2,51 +2,45 @@
 
 All notable changes to Mail Checker are documented in this file.
 
-GitHub Releases use the matching version section from this file as release notes. Keep entries concise, written in English, and focused strictly on what changed in each release (`Added`, `Changed`, `Fixed`, and optional short release-specific `Notes`). Put installation instructions, runtime requirements, and asset tables in [README.md](README.md), [docs/LINUX.md](docs/LINUX.md), and [docs/MACOS.md](docs/MACOS.md).
+GitHub Releases use the matching version section from this file as release notes. Keep entries concise, written in English, and focused on user-visible changes (`Added`, `Changed`, `Fixed`, plus short release-specific `Notes` when needed). Put installation instructions, runtime requirements, and asset tables in [README.md](README.md), [docs/LINUX.md](docs/LINUX.md), and [docs/MACOS.md](docs/MACOS.md).
 
 ## [Unreleased]
 
 ## [v1.4.0] - 2026-12-24
 
 ### Added
-- Windows `x64` Inno Setup installer (`MailChecker-Setup-1.4.0-win-x64.exe`) bundling the self-contained `.NET 10` build, automatic Evergreen WebView2 Runtime detection and installation when missing, Start Menu and optional Desktop shortcuts, and graceful in-place upgrades via `--exit` preserving settings and Windows Credential Manager passwords.
-- Linux `x86_64` `.rpm` package for Fedora, RHEL-compatible, and openSUSE distributions with automatic dependency resolution and unstripped `.NET` single-file preservation.
-- Localized (EN/RU) Linux desktop startup diagnostics displaying missing system libraries and distribution-specific install commands via `zenity`, `kdialog`, `notify-send`, or `xmessage` instead of failing silently when launched from a desktop menu.
-- Experimental native macOS 14+ menu bar host (`MailChecker.Mac`) and dedicated macOS DMG build/verification workflow merged into `main`.
-- Automated GitHub Release notes extraction from `CHANGELOG.md` (`scripts/extract-release-notes.mjs`) for Windows/Linux and macOS release workflows.
+- One-click Windows installer (`MailChecker-Setup-1.4.0-win-x64.exe`) with bundled .NET 10, automatic Microsoft Edge WebView2 Runtime installation when missing, Start Menu and optional Desktop shortcuts, and in-place upgrades that keep your settings and saved passwords.
+- Linux `.rpm` package for Fedora, RHEL-compatible, and openSUSE distributions with automatic dependency installation.
+- Localized Linux startup dialogs (English and Russian) showing exact install commands if required system libraries are missing, instead of failing silently when launched from the app menu.
+- Merged the experimental macOS 14+ menu bar app into the main codebase (macOS `.dmg` builds continue to be published separately as experimental releases).
 
 ### Changed
-- Release the embedded WebView after the settings window stays hidden to the tray/menu bar for 20 seconds on Windows, Linux, and macOS (and skip creating WebView on minimized tray startup), cutting idle memory significantly while keeping background IMAP monitoring, unsaved drafts, password input, open dialogs, active operations, and pending tray commands intact.
-- Applied rounded Windows 11 DWM popup corners and matching borders across all tray menus and submenus (with square border fallback on Windows 10), and aligned Linux X11 GTK tray menus with the same rounded style.
-- Declared explicit GLib and GdkPixbuf dependencies in the Linux `.deb` package and added byte-for-byte binary integrity checks across all Linux packages.
+- Greatly reduced idle memory usage in the tray: the settings WebView is no longer loaded on minimized startup and is released automatically 20 seconds after closing the window (while keeping background mail checking, unsaved drafts, open dialogs, and active operations intact).
+- Updated tray menus and submenus to use rounded corners on Windows 11 and Linux.
+- Improved Linux `.deb` package dependency declarations so required desktop libraries install automatically.
 
 ## [macos-v1.3.0-exp.1] - 2026-12-24
 
 ### Added
-- Experimental native macOS 14+ menu bar host (`MailChecker.Mac`) built on AppKit, `WKWebView`, `NSStatusItem`, `Security.framework` Keychain, `UNUserNotificationCenter`, `NSSound`, and LaunchAgent autostart, sharing `MailChecker.Core` and the embedded React UI.
-- Self-contained drag-and-drop `.dmg` builds for Apple Silicon (`arm64`) and Intel (`x64`) with no external `.NET` or Homebrew dependencies, plus `SHA256SUMS.macos`.
-- Retina origami-bird menu bar icon adapting to light and dark menu bars, with left-click mailbox list, middle-click first-unread launch, and right-click utility menu.
-
-### Fixed
-- Fixed Objective-C selector ownership for Cocoa menu copy handling and propagated `hdiutil` DMG build failures.
-- Accepted `WKWebView` custom-scheme requests without an `Origin` header for the embedded settings UI.
+- Experimental native macOS 14+ menu bar app sharing the same IMAP monitor and settings UI as Windows and Linux, with macOS Keychain password storage, native notifications and sound, and login autostart.
+- Self-contained drag-and-drop `.dmg` installers for Apple Silicon (`arm64`) and Intel (`x64`) with no external .NET or Homebrew dependencies, plus `SHA256SUMS.macos`.
+- Menu bar origami-bird icon adapting to light and dark menu bars, with left-click mailbox list, middle-click first-unread launch, and right-click utility menu.
 
 ### Notes
-- Experimental prerelease based on 1.3.0. Intel (`x64`) passed unit tests and sterile DMG launch smoke tests; Apple Silicon (`arm64`) was cross-built on Intel and not launch-tested on Apple Silicon (Mach-O architecture, bundle layout, system-only library linkage, ad-hoc signature, and DMG integrity verified).
+- Experimental prerelease based on 1.3.0. Intel (`x64`) passed automated unit and DMG launch smoke tests; Apple Silicon (`arm64`) was cross-built on Intel and has not yet been launch-tested on Apple Silicon hardware.
 - Builds are ad-hoc signed and not Apple-notarized; see [docs/MACOS.md](https://github.com/mikenavi/mail-checker/blob/macos-v1.3.0-exp.1/docs/MACOS.md) for installation, checksum verification, and Gatekeeper notes.
 
 ## [v1.3.0] - 2026-12-24
 
 ### Added
-- Per-mailbox session connection history (last 25 events) showing timestamped IMAP errors, reconnect attempts, transient IDLE drops, polling fallbacks, and recoveries.
-- Temporary alert pause (**For 1 hour** or **Until 08:00** local time) with one-click **Resume alerts** in Settings and the tray menu, while background mail checking and unread counters continue.
-- JSON settings backup export and full-replacement import with confirmation preview (stored passwords are excluded from backups; existing passwords are reused only when server, port, encryption, username, and folder match).
-- Dedicated Settings screen (gear icon) with tray menu size selection (**Small**, **Medium**, **Large**), **Test notification** with sound, and manual **Check for updates** via GitHub Releases.
-- Automated Linux `x64` `.deb` and portable `.tar.gz` packaging in the combined release workflow alongside Windows builds.
+- Per-mailbox connection history for the current session (last 25 events), showing timestamped errors, reconnects, brief IDLE interruptions, polling fallbacks, and recoveries.
+- Temporary alert pause (**For 1 hour** or **Until 08:00** local time) with one-click **Resume alerts** in Settings and the tray menu, while mail checks and unread counts keep running.
+- JSON settings backup export and full-replacement import with a confirmation preview (saved passwords are excluded from backups and reused only when server, port, encryption, username, and folder match).
+- Dedicated Settings screen (gear icon) with tray menu size options (**Small**, **Medium**, **Large**), **Test notification** with sound, and manual **Check for updates** via GitHub Releases.
 
 ### Changed
 - Published all documentation, installer help, and release notes in English.
-- Improved IMAP reconnection handling, atomic settings persistence, Linux sound playback, and Linux tray menu reliability.
+- Improved IMAP reconnection handling, settings saving reliability, Linux sound playback, and Linux tray menus.
 
 ### Fixed
 - Removed the unintended transition animation on the Settings **Back** button.
@@ -54,23 +48,20 @@ GitHub Releases use the matching version section from this file as release notes
 ## [v1.2.0] - 2026-12-23
 
 ### Added
-- Native Linux (`x64`) GTK 3 + WebKitGTK host sharing `MailChecker.Core` and the React UI, with StatusNotifierItem/DBusMenu tray support, X11 fallback, XDG paths and autostart, Freedesktop Secret Service credential storage, and `.deb` / portable `.tar.gz` packages.
-- Mailbox overview screen displaying unread mailboxes with quick-open buttons, connection errors with details, and an all-caught-up state.
-- Mailbox reordering via drag-and-drop and per-mailbox `⋮` menu actions (configure, check, move up/down, delete), plus double-click / `Enter` to open webmail.
-- Three selectable UI themes: **Black**, **White**, and **Dark**.
+- Native Linux (`x64`) support with system tray integration (plus windowed fallback), system keyring password storage, login autostart, and `.deb` / portable `.tar.gz` packages.
+- Mailbox overview screen showing unread mailboxes with quick-open buttons, connection errors with details, and an all-caught-up state.
+- Mailbox reordering via drag-and-drop and per-mailbox `⋮` menu actions, plus double-click or `Enter` to open webmail.
+- Three UI themes: **Black**, **White**, and **Dark**.
 
 ### Changed
-- Redesigned the origami-bird tray icon and status indicators: red bird on error, orange bottom-right dot for 1–9 unread messages, red dot for 10+, and provider icons in the tray menu.
-- Made IMAP monitoring more resilient to brief drops: the first two consecutive background failures preserve the last known unread count and display **Reconnecting…** before reporting an error.
+- Redesigned the origami-bird tray icon and unread indicators (red bird on error, orange dot for 1–9 unread, red dot for 10+) and added provider icons to the tray menu.
+- Made IMAP monitoring more resilient to brief drops: the first two consecutive failures keep the previous unread count and show **Reconnecting…** before surfacing an error.
 
 ## [v1.1.0] - 2026-12-23
 
 ### Added
-- Initial Windows 10/11 (`win-x64`) system tray application for monitoring multiple IMAP accounts over TLS with IMAP IDLE support and periodic polling fallback.
-- Built-in presets for Gmail, Yandex Mail, Mail.ru, Rambler, and custom IMAP servers, with one-click webmail launch from the tray and customizable webmail URLs.
-- Embedded WebView2 + React settings UI with English and Russian localization, connection testing, per-mailbox and global sound/notification controls, and Windows startup integration.
-- Credential storage in Windows Credential Manager (never stored in `settings.json` or logs) with read-only IMAP folder checks and secret redaction in logs.
-- Compact framework-dependent (`MailChecker.exe`) and standalone self-contained (`MailChecker-Standalone.exe`) single-file builds with `SHA256SUMS` and `THIRD_PARTY_NOTICES.md`.
-
-### Changed
-- Excluded mailbox names from check logs for privacy.
+- Initial Windows 10/11 (`win-x64`) system tray app for monitoring multiple IMAP accounts over TLS with IMAP IDLE and periodic polling fallback.
+- Built-in presets for Gmail, Yandex Mail, Mail.ru, Rambler, and custom IMAP servers, with one-click webmail opening from the tray.
+- Settings window with English and Russian localization, connection testing, per-mailbox and global sound/notification controls, and Windows startup integration.
+- Secure password storage in Windows Credential Manager, read-only IMAP folder checks, and redacted logs (without passwords or mailbox names).
+- Compact (`MailChecker.exe`) and standalone (`MailChecker-Standalone.exe`) single-file builds with `SHA256SUMS` and `THIRD_PARTY_NOTICES.md`.

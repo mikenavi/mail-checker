@@ -1,0 +1,77 @@
+name: Sync Release Notes
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'CHANGELOG.md'
+      - 'scripts/extract-release-notes.mjs'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-release-notes
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync GitHub Release Notes from CHANGELOG.md
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Update published GitHub Releases from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          TAGS="$(node -e '
+            const fs = require("node:fs");
+            const raw = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n");
+            const re = /^##\s+\[([^\]]+)\]/gm;
+            let m;
+            while ((m = re.exec(raw)) !== null) {
+              const tag = m[1].trim();
+              if (/^(v|macos-v)\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(tag)) {
+                console.log(tag);
+              }
+            }
+          ')"
+
+          mkdir -p publish
+          while IFS= read -r tag; do
+            [[ -z "${tag}" ]] && continue
+            if ! current_body="$(gh release view "${tag}" --json body --jq .body 2>/dev/null)"; then
+              echo "Skipping ${tag}: no published GitHub Release found."
+              continue
+            fi
+
+            notes_file="publish/sync-notes-${tag}.md"
+            node scripts/extract-release-notes.mjs --tag "${tag}" --output "${notes_file}"
+
+            normalized_current="$(printf '%s' "${current_body}" | sed -e 's/\r$//' | awk '{lines[NR]=$0} END{n=NR; while(n>0 && lines[n]=="") n--; for(i=1;i<=n;i++) print lines[i]}')"
+            normalized_expected="$(sed -e 's/\r$//' "${notes_file}" | awk '{lines[NR]=$0} END{n=NR; while(n>0 && lines[n]=="") n--; for(i=1;i<=n;i++) print lines[i]}')"
+
+            if [[ "${normalized_current}" == "${normalized_expected}" ]]; then
+              echo "Already up to date: ${tag}"
+            else
+              echo "Updating GitHub Release notes for ${tag}..."
+              gh release edit "${tag}" --notes-file "${notes_file}"
+            fi
+          done <<< "${TAGS}"

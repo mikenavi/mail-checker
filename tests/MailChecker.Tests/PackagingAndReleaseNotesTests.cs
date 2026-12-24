@@ -210,7 +210,7 @@ public sealed class PackagingAndReleaseNotesTests
         var v130 = RunNodeScript(nodePath, repoRoot, scriptPath, "--tag", "v1.3.0");
         Assert.Equal(0, v130.ExitCode);
         Assert.Contains("### Added", v130.StdOut, StringComparison.Ordinal);
-        Assert.Contains("Per-mailbox session connection history", v130.StdOut, StringComparison.Ordinal);
+        Assert.Contains("Per-mailbox connection history", v130.StdOut, StringComparison.Ordinal);
         Assert.Contains("blob/v1.3.0/README.md)", v130.StdOut, StringComparison.Ordinal);
         Assert.Contains("blob/v1.3.0/docs/LINUX.md)", v130.StdOut, StringComparison.Ordinal);
         Assert.Contains("compare/v1.2.0...v1.3.0", v130.StdOut, StringComparison.Ordinal);
@@ -220,7 +220,7 @@ public sealed class PackagingAndReleaseNotesTests
         // Valid macos-v1.3.0-exp.1 extraction does not duplicate cross-build caveat or docs/MACOS.md link.
         var macos = RunNodeScript(nodePath, repoRoot, scriptPath, "--tag", "macos-v1.3.0-exp.1", "--arm64-cross-on-intel");
         Assert.Equal(0, macos.ExitCode);
-        Assert.Contains("Experimental native macOS 14+ menu bar host", macos.StdOut, StringComparison.Ordinal);
+        Assert.Contains("Experimental native macOS 14+ menu bar app", macos.StdOut, StringComparison.Ordinal);
         Assert.Equal(1, macos.StdOut.Split("cross-built on Intel").Length - 1);
 
         // Synthetic changelog without cross-build note gets concise cross-build caveat when --arm64-cross-on-intel is passed.

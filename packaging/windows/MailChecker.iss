@@ -83,8 +83,8 @@ english.CloseRunningAppFailed=Mail Checker is currently running and could not be
 russian.DownloadingWebView2Title=Загрузка Microsoft Edge WebView2 Runtime
 russian.DownloadingWebView2Desc=Для окна настроек требуется Microsoft Edge WebView2 Runtime. Идёт загрузка официального установщика Microsoft.
 russian.InstallingWebView2=Установка Microsoft Edge WebView2 Runtime...
-russian.WebView2DownloadFailed=Не удалось загрузить Microsoft Edge WebView2 Runtime с сайта Microsoft (проверьте подключение к интернету).%n%nПродолжить установку Почтовой чекалки без него? Фоновая проверка почты и трей продолжат работать, а WebView2 Runtime можно будет установить позже.
-russian.CloseRunningAppFailed=Почтовая чекалка сейчас запущена и не смогла завершиться автоматически.%n%nНажмите правой кнопкой мыши по иконке в системном трее, выберите «Выход» и повторите установку. Ваши настройки и сохранённые пароли сохранятся.
+russian.WebView2DownloadFailed=Не удалось загрузить Microsoft Edge WebView2 Runtime с сайта Microsoft (проверьте подключение к интернету).%n%nПродолжить установку Mail Checker без него? Фоновая проверка почты и трей продолжат работать, а WebView2 Runtime можно будет установить позже.
+russian.CloseRunningAppFailed=Приложение Mail Checker сейчас запущено и не смогло завершиться автоматически.%n%nНажмите правой кнопкой мыши по иконке в системном трее, выберите «Выход» и повторите установку. Ваши настройки и сохранённые пароли сохранятся.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

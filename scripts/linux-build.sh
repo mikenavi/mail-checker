@@ -354,7 +354,6 @@ if [[ "${INSTALL_USER}" == "true" ]]; then
 Type=Application
 Version=1.0
 Name=Mail Checker
-Name[ru]=Почтовая чекалка
 GenericName=IMAP Mail Notifier
 GenericName[ru]=Проверка почты IMAP
 Comment=Monitor multiple IMAP mail accounts from the system tray

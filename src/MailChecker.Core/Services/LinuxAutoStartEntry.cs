@@ -37,7 +37,6 @@ public static class LinuxAutoStartEntry
         sb.AppendLine("Type=Application");
         sb.AppendLine("Version=1.0");
         sb.AppendLine("Name=Mail Checker");
-        sb.AppendLine("Name[ru]=Почтовая чекалка");
         sb.AppendLine("GenericName=IMAP Mail Notifier");
         sb.AppendLine("Comment=Background IMAP mail checker in the system tray");
         sb.AppendLine("Comment[ru]=Фоновая проверка почтовых ящиков IMAP в системном трее");

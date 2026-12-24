@@ -630,7 +630,7 @@ const EN_TRANSLATIONS: Translations = {
 };
 
 const RU_TRANSLATIONS: Translations = {
-  appName: "Почтовая чекалка",
+  appName: "Mail Checker",
   header: {
     loading: "Загрузка…",
     noActiveMailboxes: "Нет активных ящиков",
@@ -804,7 +804,7 @@ const RU_TRANSLATIONS: Translations = {
     rambler:
       "Включите доступ по IMAP в настройках Рамблера. Пароль хранится в Windows.",
     custom:
-      "Пароль приложения IMAP без OAuth. Хранится локально в Windows Credential Manager.",
+      "Пароль приложения IMAP без OAuth. Хранится локально в Диспетчере учётных данных Windows.",
   },
   globalSettings: {
     title: "Настройки",
@@ -926,7 +926,7 @@ const RU_TRANSLATIONS: Translations = {
     yandexAppPasswordHint:
       "В Яндекс ID → Безопасность → Пароли приложений создайте пароль для «Почта» и включите IMAP.",
     yandexMultiAccountHint:
-      "Для каждого ящика скопируйте ссылку входящих с параметром uid из браузера.",
+      "Укажите UID Яндекса или скопируйте ссылку входящих с параметром uid из браузера.",
     mailruAppPasswordHint:
       "В Mail ID → Безопасность → Пароли для внешних приложений создайте пароль с доступом по IMAP.",
     mailruMultiAccountHint:
@@ -965,7 +965,7 @@ const EN_LINUX_TRANSLATIONS: Translations = {
   },
   globalSettings: {
     ...EN_TRANSLATIONS.globalSettings,
-    launchOnStartup: "Start on login",
+    launchOnStartup: "Start at login",
   },
   deleteDialog: {
     ...EN_TRANSLATIONS.deleteDialog,
