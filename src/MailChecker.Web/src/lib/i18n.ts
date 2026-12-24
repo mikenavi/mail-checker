@@ -1013,10 +1013,124 @@ const RU_LINUX_TRANSLATIONS: Translations = {
   },
 };
 
+const EN_MACOS_TRANSLATIONS: Translations = {
+  ...EN_TRANSLATIONS,
+  header: {
+    ...EN_TRANSLATIONS.header,
+    checkNowTooltip: "Check all active mailboxes (⌘R / F5)",
+    quitAppTooltip: "Quit Mail Checker completely (⌘Q)",
+  },
+  trayFallback: {
+    banner:
+      "Menu bar icon is unavailable in this session. Mail checking stays active while this window is open; closing the window quits the app.",
+  },
+  emptyState: {
+    ...EN_TRANSLATIONS.emptyState,
+    description:
+      "Monitor multiple Gmail, Yandex, Mail.ru, and custom IMAP accounts from the menu bar — no open browser and no OAuth required.",
+    securityNote: "App passwords are stored locally in macOS Keychain.",
+  },
+  passwordHints: {
+    ...EN_TRANSLATIONS.passwordHints,
+    stored: "Password is stored in macOS Keychain.",
+    gmail:
+      "Enter the 16-character Google app password. Stored securely in macOS Keychain.",
+    yandex:
+      "Create an app password in Yandex ID and enable IMAP. Stored securely in macOS Keychain.",
+    mailru:
+      "Create an external app password in Mail ID. Stored securely in macOS Keychain.",
+    rambler:
+      "Enable IMAP access in Rambler Mail settings. Stored securely in macOS Keychain.",
+    custom:
+      "IMAP app password without OAuth. Stored locally in macOS Keychain.",
+  },
+  globalSettings: {
+    ...EN_TRANSLATIONS.globalSettings,
+    traySize: "Menu bar menu size",
+    launchOnStartup: "Start at login",
+    minimizeToTrayHint: "Closing keeps Mail Checker in the menu bar",
+    trayUnavailableHint: "Menu bar icon unavailable · closing quits",
+  },
+  deleteDialog: {
+    ...EN_TRANSLATIONS.deleteDialog,
+    description: (displayName, username) =>
+      `Mailbox "${displayName}"${username ? ` (${username})` : ""} will be removed from monitoring. The saved app password will also be deleted from macOS Keychain.`,
+  },
+  bridge: {
+    ...EN_TRANSLATIONS.bridge,
+    previewImapOnlyDesktop:
+      "IMAP connection test is available in the desktop app.",
+  },
+  presets: {
+    ...EN_TRANSLATIONS.presets,
+    customMultiAccountHint:
+      "Specify a webmail URL (https://...) if you want to open the mailbox from the menu bar.",
+  },
+};
+
+const RU_MACOS_TRANSLATIONS: Translations = {
+  ...RU_TRANSLATIONS,
+  header: {
+    ...RU_TRANSLATIONS.header,
+    checkNowTooltip: "Проверить все активные ящики (⌘R / F5)",
+    quitAppTooltip: "Полностью завершить работу приложения (⌘Q)",
+  },
+  trayFallback: {
+    banner:
+      "Иконка в строке меню недоступна в этой сессии. Проверка почты работает, пока открыто окно; закрытие окна завершит приложение.",
+  },
+  emptyState: {
+    ...RU_TRANSLATIONS.emptyState,
+    description:
+      "Отслеживайте сразу несколько аккаунтов Gmail, Яндекса, Mail.ru и других IMAP-серверов в строке меню — без открытого браузера и без OAuth.",
+    securityNote:
+      "Пароли приложений сохраняются локально в Связке ключей macOS.",
+  },
+  passwordHints: {
+    ...RU_TRANSLATIONS.passwordHints,
+    stored: "Пароль хранится в Связке ключей macOS.",
+    gmail:
+      "Введите 16 символов из пароля приложения Google. Пароль хранится в Связке ключей macOS.",
+    yandex:
+      "Создайте пароль приложения в Яндекс ID и включите IMAP. Пароль хранится в Связке ключей macOS.",
+    mailru:
+      "Создайте пароль для внешнего приложения в Mail ID. Пароль хранится в Связке ключей macOS.",
+    rambler:
+      "Включите доступ по IMAP в настройках Рамблера. Пароль хранится в Связке ключей macOS.",
+    custom:
+      "Пароль приложения IMAP без OAuth. Хранится локально в Связке ключей macOS.",
+  },
+  globalSettings: {
+    ...RU_TRANSLATIONS.globalSettings,
+    traySize: "Размер меню в строке меню",
+    launchOnStartup: "Автозапуск при входе",
+    minimizeToTrayHint: "Закрытие окна оставляет приложение в строке меню",
+    trayUnavailableHint: "Иконка в строке меню недоступна · закрытие завершает работу",
+  },
+  deleteDialog: {
+    ...RU_TRANSLATIONS.deleteDialog,
+    description: (displayName, username) =>
+      `Ящик «${displayName}»${username ? ` (${username})` : ""} будет удалён из проверки. Сохранённый пароль приложения также будет удалён из Связки ключей macOS.`,
+  },
+  bridge: {
+    ...RU_TRANSLATIONS.bridge,
+    previewImapOnlyDesktop:
+      "Проверка IMAP доступна в настольном приложении.",
+  },
+  presets: {
+    ...RU_TRANSLATIONS.presets,
+    customMultiAccountHint:
+      "Укажите ссылку на веб-интерфейс почты (https://...), если нужно открывать ящик из строки меню.",
+  },
+};
+
 export function getTranslations(
   language: AppLanguage,
   platform: HostPlatform = "windows"
 ): Translations {
+  if (platform === "macos") {
+    return language === "ru" ? RU_MACOS_TRANSLATIONS : EN_MACOS_TRANSLATIONS;
+  }
   if (platform === "linux") {
     return language === "ru" ? RU_LINUX_TRANSLATIONS : EN_LINUX_TRANSLATIONS;
   }

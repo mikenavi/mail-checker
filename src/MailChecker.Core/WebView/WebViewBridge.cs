@@ -19,9 +19,9 @@ public sealed record WebViewHostCapabilities(
     bool CanExitFromWindow)
 {
     public static WebViewHostCapabilities CreateDefault() => new(
-        Platform: OperatingSystem.IsLinux() ? "linux" : "windows",
+        Platform: OperatingSystem.IsMacOS() ? "macos" : OperatingSystem.IsLinux() ? "linux" : "windows",
         TrayAvailable: true,
-        CanExitFromWindow: false);
+        CanExitFromWindow: OperatingSystem.IsMacOS() || OperatingSystem.IsLinux());
 }
 
 /// <summary>

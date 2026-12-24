@@ -135,13 +135,17 @@ public static class AppStrings
             "Укажите логин или email почтового ящика.");
 
     public static string ValidationPasswordRequired(string? language = null) =>
-        OperatingSystem.IsLinux()
+        OperatingSystem.IsMacOS()
             ? Pick(language,
-                "Enter an app password (it will be stored in the system keyring via Secret Service).",
-                "Введите пароль приложения (он будет сохранён в системной связке ключей через Secret Service).")
-            : Pick(language,
-                "Enter an app password (it will be stored in Windows Credential Manager).",
-                "Введите пароль приложения (он будет сохранён в Диспетчере учётных данных Windows).");
+                "Enter an app password (it will be stored in macOS Keychain).",
+                "Введите пароль приложения (он будет сохранён в Связке ключей macOS).")
+            : OperatingSystem.IsLinux()
+                ? Pick(language,
+                    "Enter an app password (it will be stored in the system keyring via Secret Service).",
+                    "Введите пароль приложения (он будет сохранён в системной связке ключей через Secret Service).")
+                : Pick(language,
+                    "Enter an app password (it will be stored in Windows Credential Manager).",
+                    "Введите пароль приложения (он будет сохранён в Диспетчере учётных данных Windows).");
 
     public static string ValidationInvalidWebmailUrl(string? language = null) =>
         Pick(language,
@@ -175,20 +179,28 @@ public static class AppStrings
         var folder = string.IsNullOrWhiteSpace(argument) ? "INBOX" : argument;
         return code switch
         {
-            ImapErrorCode.MissingAppPassword => OperatingSystem.IsLinux()
+            ImapErrorCode.MissingAppPassword => OperatingSystem.IsMacOS()
                 ? Pick(language,
-                    "App password is not set in the system keyring (Secret Service).",
-                    "Не задан пароль приложения в системной связке ключей (Secret Service).")
-                : Pick(language,
-                    "App password is not set in Windows Credential Manager.",
-                    "Не задан пароль приложения в Диспетчере учётных данных Windows."),
-            ImapErrorCode.PasswordMissingInStore => OperatingSystem.IsLinux()
+                    "App password is not set in macOS Keychain.",
+                    "Не задан пароль приложения в Связке ключей macOS.")
+                : OperatingSystem.IsLinux()
+                    ? Pick(language,
+                        "App password is not set in the system keyring (Secret Service).",
+                        "Не задан пароль приложения в системной связке ключей (Secret Service).")
+                    : Pick(language,
+                        "App password is not set in Windows Credential Manager.",
+                        "Не задан пароль приложения в Диспетчере учётных данных Windows."),
+            ImapErrorCode.PasswordMissingInStore => OperatingSystem.IsMacOS()
                 ? Pick(language,
-                    "App password was not found in the system keyring (Secret Service). Open mailbox settings and save the password.",
-                    "Пароль приложения не найден в системной связке ключей (Secret Service). Откройте настройки ящика и сохраните пароль.")
-                : Pick(language,
-                    "App password was not found in Windows Credential Manager. Open mailbox settings and save the password.",
-                    "Пароль приложения не найден в Диспетчере учётных данных Windows. Откройте настройки ящика и сохраните пароль."),
+                    "App password was not found in macOS Keychain. Open mailbox settings and save the password.",
+                    "Пароль приложения не найден в Связке ключей macOS. Откройте настройки ящика и сохраните пароль.")
+                : OperatingSystem.IsLinux()
+                    ? Pick(language,
+                        "App password was not found in the system keyring (Secret Service). Open mailbox settings and save the password.",
+                        "Пароль приложения не найден в системной связке ключей (Secret Service). Откройте настройки ящика и сохраните пароль.")
+                    : Pick(language,
+                        "App password was not found in Windows Credential Manager. Open mailbox settings and save the password.",
+                        "Пароль приложения не найден в Диспетчере учётных данных Windows. Откройте настройки ящика и сохраните пароль."),
             ImapErrorCode.AuthFailed => Pick(language,
                 "Sign-in failed: check your username, app password, and that IMAP access is enabled.",
                 "Ошибка входа: проверьте логин, пароль приложения и включён ли доступ по IMAP."),
@@ -513,7 +525,7 @@ public static class AppStrings
             "Некорректный параметр паузы уведомлений.");
 
     public static string TrayMenuLaunchOnStartup(string? language = null) =>
-        OperatingSystem.IsLinux()
+        OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
             ? Pick(language, "Launch on login", "Автозапуск при входе")
             : Pick(language, "Launch on Windows startup", "Автозапуск с Windows");
 
@@ -540,7 +552,9 @@ public static class AppStrings
         Pick(language, "Language", "Язык");
 
     public static string TrayMenuExit(string? language = null) =>
-        Pick(language, "Exit", "Выход");
+        OperatingSystem.IsMacOS()
+            ? Pick(language, "Quit Mail Checker", "Завершить Mail Checker")
+            : Pick(language, "Exit", "Выход");
 
     public static string TraySettingsNotSavedTitle(string? language = null) =>
         Pick(language, "Settings not saved", "Настройки не сохранены");
@@ -650,13 +664,17 @@ public static class AppStrings
         : Pick(language, "Open a valid Mail Checker backup and try again.", "Выберите корректную копию настроек Mail Checker и повторите импорт.");
 
     public static string BridgeSaveSettingsFailed(string? language = null) =>
-        OperatingSystem.IsLinux()
+        OperatingSystem.IsMacOS()
             ? Pick(language,
-                "Failed to save settings. Check access to the XDG settings file and system keyring (Secret Service).",
-                "Не удалось сохранить настройки. Проверьте доступ к файлу настроек XDG и системной связке ключей (Secret Service).")
-            : Pick(language,
-                "Failed to save settings. Check access to the settings file and Windows storage.",
-                "Не удалось сохранить настройки. Проверьте доступ к файлу настроек и хранилищу Windows.");
+                "Failed to save settings. Check access to the settings file in Application Support and macOS Keychain.",
+                "Не удалось сохранить настройки. Проверьте доступ к файлу настроек в Application Support и Связке ключей macOS.")
+            : OperatingSystem.IsLinux()
+                ? Pick(language,
+                    "Failed to save settings. Check access to the XDG settings file and system keyring (Secret Service).",
+                    "Не удалось сохранить настройки. Проверьте доступ к файлу настроек XDG и системной связке ключей (Secret Service).")
+                : Pick(language,
+                    "Failed to save settings. Check access to the settings file and Windows storage.",
+                    "Не удалось сохранить настройки. Проверьте доступ к файлу настроек и хранилищу Windows.");
 
     public static string BridgeInternalError(string? language = null) =>
         Pick(language,
@@ -699,13 +717,17 @@ public static class AppStrings
             "Ящик не найден.");
 
     public static string BridgeMailboxDeletedPasswordFailed(string? language = null) =>
-        OperatingSystem.IsLinux()
+        OperatingSystem.IsMacOS()
             ? Pick(language,
-                "The mailbox was deleted, but its password could not be removed from the system keyring (Secret Service).",
-                "Ящик удалён, но не удалось удалить его пароль из системной связки ключей (Secret Service).")
-            : Pick(language,
-                "The mailbox was deleted, but its password could not be removed from Windows Credential Manager.",
-                "Ящик удалён, но не удалось удалить его пароль из Диспетчера учётных данных Windows.");
+                "The mailbox was deleted, but its password could not be removed from macOS Keychain.",
+                "Ящик удалён, но не удалось удалить его пароль из Связки ключей macOS.")
+            : OperatingSystem.IsLinux()
+                ? Pick(language,
+                    "The mailbox was deleted, but its password could not be removed from the system keyring (Secret Service).",
+                    "Ящик удалён, но не удалось удалить его пароль из системной связки ключей (Secret Service).")
+                : Pick(language,
+                    "The mailbox was deleted, but its password could not be removed from Windows Credential Manager.",
+                    "Ящик удалён, но не удалось удалить его пароль из Диспетчера учётных данных Windows.");
 
     public static string BridgeOpenWebmailMissingUrl(string? language = null) =>
         Pick(language,
@@ -832,4 +854,118 @@ public static class AppStrings
         Pick(language,
             "Exit Mail Checker",
             "Выйти из приложения");
+
+    // macOS platform & native menu / fallback strings
+    public static string KeychainUnavailable(string? language = null) =>
+        Pick(language,
+            "macOS Keychain is unavailable. Unlock your login keychain and try again. Plaintext password storage is disabled.",
+            "Связка ключей macOS недоступна. Разблокируйте связку ключей входа и повторите попытку. Хранение паролей в открытом виде отключено.");
+
+    public static string KeychainSaveFailed(string? details = null, string? language = null) =>
+        string.IsNullOrWhiteSpace(details)
+            ? Pick(language,
+                "Failed to save password in macOS Keychain. Check that your login keychain is unlocked.",
+                "Не удалось сохранить пароль в Связке ключей macOS. Проверьте, что связка ключей входа разблокирована.")
+            : Pick(language,
+                $"Failed to save password in macOS Keychain: {details}",
+                $"Не удалось сохранить пароль в Связке ключей macOS: {details}");
+
+    public static string KeychainReadFailed(string? details = null, string? language = null) =>
+        string.IsNullOrWhiteSpace(details)
+            ? Pick(language,
+                "Failed to read password from macOS Keychain. Check that your login keychain is unlocked and access is allowed.",
+                "Не удалось прочитать пароль из Связки ключей macOS. Проверьте, что связка ключей входа разблокирована и доступ разрешён.")
+            : Pick(language,
+                $"Failed to read password from macOS Keychain: {details}",
+                $"Не удалось прочитать пароль из Связки ключей macOS: {details}");
+
+    public static string KeychainDeleteFailed(string? details = null, string? language = null) =>
+        string.IsNullOrWhiteSpace(details)
+            ? Pick(language,
+                "Failed to delete password from macOS Keychain.",
+                "Не удалось удалить пароль из Связки ключей macOS.")
+            : Pick(language,
+                $"Failed to delete password from macOS Keychain: {details}",
+                $"Не удалось удалить пароль из Связки ключей macOS: {details}");
+
+    public static string MacAutoStartFailed(string? details = null, string? language = null) =>
+        string.IsNullOrWhiteSpace(details)
+            ? Pick(language,
+                "Failed to update the macOS LaunchAgent login item.",
+                "Не удалось обновить файл автозапуска LaunchAgent для macOS.")
+            : Pick(language,
+                $"Failed to update the macOS LaunchAgent login item: {details}",
+                $"Не удалось обновить файл автозапуска LaunchAgent для macOS: {details}");
+
+    public static string MacNotificationBundleRequired(string? language = null) =>
+        Pick(language,
+            "macOS system notifications require launching Mail Checker from its .app bundle.",
+            "Системные уведомления macOS доступны при запуске Mail Checker из пакета .app.");
+
+    public static string MacNotificationPermissionDenied(string? language = null) =>
+        Pick(language,
+            "Notifications are disabled for Mail Checker in macOS System Settings → Notifications.",
+            "Уведомления для Mail Checker отключены в Системных настройках macOS → Уведомления.");
+
+    public static string MacFallbackMissingDistDescription(string? language = null) =>
+        Pick(language,
+            "The built frontend (src/MailChecker.Web/dist) is missing from the application bundle resources. " +
+            "Run \"npm run build\" in src/MailChecker.Web (or scripts/macos-build.sh), then rebuild.\n\n" +
+            "Background mail checking in the menu bar continues running.",
+            "В ресурсах приложения отсутствует собранный фронтенд (src/MailChecker.Web/dist). " +
+            "Соберите интерфейс командой «npm run build» в src/MailChecker.Web (или scripts/macos-build.sh), затем пересоберите проект.\n\n" +
+            "Фоновая проверка почты в строке меню продолжает работать.");
+
+    public static string MacFallbackInitFailedDescription(string? language = null) =>
+        Pick(language,
+            "Failed to initialize the WKWebView settings interface.\n\n" +
+            "Background mail checking in the menu bar continues running.",
+            "Не удалось инициализировать интерфейс настроек WKWebView.\n\n" +
+            "Фоновая проверка почты в строке меню продолжает работать.");
+
+    public static string MacFallbackProcessExitedTitle(string? language = null) =>
+        Pick(language,
+            "WebKit view exited unexpectedly",
+            "Процесс WebKit завершился неожиданно");
+
+    public static string MacFallbackProcessExitedDescription(string? language = null) =>
+        Pick(language,
+            "Click \"Retry\" to reload settings. Background mail checking continues in the menu bar.",
+            "Нажмите «Повторить», чтобы перезагрузить настройки. Проверка почты продолжается в строке меню.");
+
+    public static string MacMenuSettings(string? language = null) =>
+        Pick(language, "Settings…", "Настройки…");
+
+    public static string MacMenuHide(string? language = null) =>
+        Pick(language, "Hide Mail Checker", "Скрыть");
+
+    public static string MacMenuEdit(string? language = null) =>
+        Pick(language, "Edit", "Правка");
+
+    public static string MacMenuUndo(string? language = null) =>
+        Pick(language, "Undo", "Отменить");
+
+    public static string MacMenuRedo(string? language = null) =>
+        Pick(language, "Redo", "Повторить");
+
+    public static string MacMenuCut(string? language = null) =>
+        Pick(language, "Cut", "Вырезать");
+
+    public static string MacMenuCopy(string? language = null) =>
+        Pick(language, "Copy", "Скопировать");
+
+    public static string MacMenuPaste(string? language = null) =>
+        Pick(language, "Paste", "Вставить");
+
+    public static string MacMenuSelectAll(string? language = null) =>
+        Pick(language, "Select All", "Выбрать всё");
+
+    public static string MacMenuWindow(string? language = null) =>
+        Pick(language, "Window", "Окно");
+
+    public static string MacMenuMinimize(string? language = null) =>
+        Pick(language, "Minimize", "Свернуть");
+
+    public static string MacMenuClose(string? language = null) =>
+        Pick(language, "Close Window", "Закрыть окно");
 }

@@ -315,6 +315,12 @@ export default function App() {
       const isQuitKey =
         event.key.toLowerCase() === "q" ||
         (event.code === "KeyQ" && !/^[\x20-\x7e]$/.test(event.key));
+      const isRefreshKey =
+        event.key.toLowerCase() === "r" ||
+        (event.code === "KeyR" && !/^[\x20-\x7e]$/.test(event.key));
+      const isCloseWindowKey =
+        event.key.toLowerCase() === "w" ||
+        (event.code === "KeyW" && !/^[\x20-\x7e]$/.test(event.key));
 
       if (
         (event.ctrlKey || event.metaKey) &&
@@ -324,6 +330,31 @@ export default function App() {
       ) {
         event.preventDefault();
         bridge.quitApplication();
+        return;
+      }
+
+      if (
+        host.platform === "macos" &&
+        event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        isRefreshKey
+      ) {
+        event.preventDefault();
+        handleRefreshAll();
+        return;
+      }
+
+      if (
+        host.platform === "macos" &&
+        event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        isCloseWindowKey &&
+        host.trayAvailable
+      ) {
+        event.preventDefault();
+        bridge.hideWindow();
         return;
       }
 
@@ -367,6 +398,7 @@ export default function App() {
     handleExitEditor,
     handleRefreshAll,
     host.canExitFromWindow,
+    host.platform,
     host.trayAvailable,
     settingsOpen,
     isEditorOpen,
@@ -621,7 +653,9 @@ export default function App() {
             onResumeAlerts={() => void handlePauseAlerts("resume")}
           />
 
-          {bootstrapped && host.platform === "linux" && !host.trayAvailable && (
+          {bootstrapped &&
+            (host.platform === "linux" || host.platform === "macos") &&
+            !host.trayAvailable && (
             <div
               role="status"
               className="flex shrink-0 items-center gap-2 border-b border-amber-800/70 bg-amber-950/50 px-4 py-1.5 text-xs text-amber-300 select-none"

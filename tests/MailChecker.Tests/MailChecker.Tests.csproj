@@ -18,5 +18,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\MailChecker.Core\MailChecker.Core.csproj" />
     <ProjectReference Include="..\..\src\MailChecker.Linux\MailChecker.Linux.csproj" />
+    <ProjectReference Include="..\..\src\MailChecker.Mac\MailChecker.Mac.csproj" />
   </ItemGroup>
 </Project>

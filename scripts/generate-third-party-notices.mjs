@@ -97,10 +97,10 @@ function parseArgs(argv) {
             "  --base-notices <path>               Source THIRD_PARTY_NOTICES.md path",
             "  --web-dir <path>                    MailChecker.Web directory",
             "  --web-manifest <path>               Vite bundled-npm-packages.json manifest path",
-            "  --target <windows|linux>            Release target platform (inferred from --rid if omitted)",
-            "  --app-obj-dir <path>                Host project obj directory (MailChecker.App or MailChecker.Linux)",
+            "  --target <windows|linux|macos>      Release target platform (inferred from --rid if omitted)",
+            "  --app-obj-dir <path>                Host project obj directory (MailChecker.App, MailChecker.Linux, or MailChecker.Mac)",
             "  --deps-json <path>                  Published deps.json from self-contained publish",
-            "  --rid <rid>                         Target Runtime Identifier (default: win-x64 for windows, linux-x64 for linux)",
+            "  --rid <rid>                         Target Runtime Identifier (default: win-x64, linux-x64, or osx-arm64)",
             "  --dotnet-root <path>                Explicit .NET SDK installation root",
             "  --allow-framework-dependent-only    Skip check for .NET self-contained runtime packs",
           ].join("\n"),
@@ -119,16 +119,18 @@ function parseArgs(argv) {
   if (!opts.target) {
     if (opts.rid && opts.rid.toLowerCase().startsWith("linux-")) {
       opts.target = "linux";
+    } else if (opts.rid && opts.rid.toLowerCase().startsWith("osx-")) {
+      opts.target = "macos";
     } else {
       opts.target = "windows";
     }
   }
-  if (opts.target !== "windows" && opts.target !== "linux") {
-    fail(`Unsupported --target '${opts.target}'. Expected 'windows' or 'linux'.`);
+  if (opts.target !== "windows" && opts.target !== "linux" && opts.target !== "macos") {
+    fail(`Unsupported --target '${opts.target}'. Expected 'windows', 'linux', or 'macos'.`);
   }
 
   if (!opts.rid) {
-    opts.rid = opts.target === "linux" ? "linux-x64" : "win-x64";
+    opts.rid = opts.target === "linux" ? "linux-x64" : opts.target === "macos" ? "osx-arm64" : "win-x64";
   }
 
   opts.output = resolve(opts.output);
@@ -141,9 +143,15 @@ function parseArgs(argv) {
   opts.webManifest = opts.webManifest
     ? resolve(opts.webManifest)
     : resolve(opts.webDir, "obj", "bundled-npm-packages.json");
+  const defaultProjectDir =
+    opts.target === "linux"
+      ? "MailChecker.Linux"
+      : opts.target === "macos"
+        ? "MailChecker.Mac"
+        : "MailChecker.App";
   opts.appObjDir = opts.appObjDir
     ? resolve(opts.appObjDir)
-    : resolve(opts.repoRoot, "src", opts.target === "linux" ? "MailChecker.Linux" : "MailChecker.App", "obj");
+    : resolve(opts.repoRoot, "src", defaultProjectDir, "obj");
   if (opts.depsJson) {
     opts.depsJson = resolve(opts.depsJson);
   }
@@ -524,7 +532,12 @@ function findDepsJsonPath(appObjDir, rid, target) {
     .map((d) => d.name)
     .sort();
 
-  const fileName = target === "linux" ? "mailchecker.deps.json" : "MailChecker.deps.json";
+  const fileName =
+    target === "linux"
+      ? "mailchecker.deps.json"
+      : target === "macos"
+        ? "MailChecker.Mac.deps.json"
+        : "MailChecker.deps.json";
   for (const tfm of tfmDirs) {
     const candidate = join(releaseDir, tfm, rid, fileName);
     if (existsSync(candidate)) {
@@ -799,8 +812,15 @@ function collectDotnetAndNuGetPackages(opts, mitBody) {
   const projectHint =
     opts.target === "linux"
       ? "src/MailChecker.Linux/MailChecker.Linux.csproj"
-      : "src/MailChecker.App/MailChecker.App.csproj";
-  const depsFileHint = opts.target === "linux" ? "mailchecker.deps.json" : "MailChecker.deps.json";
+      : opts.target === "macos"
+        ? "src/MailChecker.Mac/MailChecker.Mac.csproj"
+        : "src/MailChecker.App/MailChecker.App.csproj";
+  const depsFileHint =
+    opts.target === "linux"
+      ? "mailchecker.deps.json"
+      : opts.target === "macos"
+        ? "MailChecker.Mac.deps.json"
+        : "MailChecker.deps.json";
 
   const assetsPath = join(opts.appObjDir, "project.assets.json");
   if (!existsSync(assetsPath)) {
@@ -953,7 +973,7 @@ function collectDotnetAndNuGetPackages(opts, mitBody) {
   // Verify mandatory NuGet packages (direct + transitive, plus WebView2 on Windows)
   const nugetByLowerId = new Map(nugetPackages.map((p) => [p.id.toLowerCase(), p]));
   const requiredNuGet =
-    opts.target === "linux"
+    opts.target === "linux" || opts.target === "macos"
       ? ["mailkit", "mimekit", "bouncycastle.cryptography", "system.security.cryptography.pkcs"]
       : ["microsoft.web.webview2", "mailkit", "mimekit", "bouncycastle.cryptography"];
   for (const req of requiredNuGet) {
@@ -1124,12 +1144,19 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
   };
 
   const isLinux = target === "linux";
+  const isMac = target === "macos";
   const lines = [];
   lines.push("# Third-Party Notices (Binary Release)");
   lines.push("");
   if (isLinux) {
     lines.push(
       "This file lists third-party components, licenses, and upstream copyright notices redistributed in MailChecker Linux release packages (self-contained single-file `mailchecker` binary in `.tar.gz` and `.deb`, target RID `" +
+        rid +
+        "`).",
+    );
+  } else if (isMac) {
+    lines.push(
+      "This file lists third-party components, licenses, and upstream copyright notices redistributed in MailChecker macOS experimental DMG packages (self-contained `Mail Checker.app`, target RID `" +
         rid +
         "`).",
     );
@@ -1164,6 +1191,10 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
     lines.push(
       "The web settings interface (`src/MailChecker.Web/dist`) is embedded as a resource in the `mailchecker` binary.",
     );
+  } else if (isMac) {
+    lines.push(
+      "The web settings interface (`src/MailChecker.Web/dist`) is embedded as a resource in `Mail Checker.app/Contents/MacOS/MailChecker`.",
+    );
   } else {
     lines.push(
       "The web settings interface (`src/MailChecker.Web/dist`) is embedded as a resource in both `MailChecker.exe` and `MailChecker-Standalone.exe`.",
@@ -1186,6 +1217,12 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
     lines.push("");
     lines.push(
       "Bundled into the self-contained `mailchecker` binary. Linux system libraries (GTK 3, WebKit2GTK, GLib/GIO, libsecret, OpenSSL, ICU, zlib, glibc) are dynamically loaded from the host operating system and are not bundled.",
+    );
+  } else if (isMac) {
+    lines.push("## 3. Redistributed .NET NuGet Packages (direct and transitive)");
+    lines.push("");
+    lines.push(
+      "Bundled into the self-contained `Mail Checker.app` binary. Apple macOS frameworks (Cocoa/AppKit, WebKit, Security, UserNotifications, UniformTypeIdentifiers, CoreGraphics) and standard system libraries are provided by macOS and are not bundled.",
     );
   } else {
     lines.push("## 3. Redistributed .NET NuGet Packages (direct and transitive, including WebView2 SDK)");
@@ -1211,6 +1248,14 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
   if (isLinux) {
     lines.push(
       "The self-contained `mailchecker` binary embeds the .NET 10 single-file apphost (`Microsoft.NETCore.App.Host." +
+        rid +
+        "`) and bundles the self-contained .NET 10 runtime pack (`Microsoft.NETCore.App.Runtime." +
+        rid +
+        "`).",
+    );
+  } else if (isMac) {
+    lines.push(
+      "The self-contained `Mail Checker.app` binary embeds the .NET 10 single-file apphost (`Microsoft.NETCore.App.Host." +
         rid +
         "`) and bundles the self-contained .NET 10 runtime pack (`Microsoft.NETCore.App.Runtime." +
         rid +

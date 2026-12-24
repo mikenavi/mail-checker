@@ -1,0 +1,433 @@
+name: macOS Experimental (Build, Test, Smoke & DMG)
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'macos-v*'
+  workflow_dispatch:
+    inputs:
+      publish_mode:
+        description: 'Publication mode (none = build/verify/artifacts only; attach-to-release = upload experimental DMGs to an existing release tag; create-prerelease = create a dedicated experimental macOS prerelease)'
+        required: true
+        default: 'none'
+        type: choice
+        options:
+          - none
+          - attach-to-release
+          - create-prerelease
+      target_release_tag:
+        description: 'Release tag when publish_mode != none (e.g. v1.3.0 for attach-to-release, or macos-v1.3.0-exp.1 for create-prerelease)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  validate:
+    name: Validate Metadata and macOS Scripts
+    runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.meta.outputs.app_version }}
+      source_date_epoch: ${{ steps.meta.outputs.source_date_epoch }}
+      publish_mode: ${{ steps.meta.outputs.publish_mode }}
+      target_release_tag: ${{ steps.meta.outputs.target_release_tag }}
+      is_tag_push: ${{ steps.meta.outputs.is_tag_push }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check macOS shell script syntax
+        run: |
+          set -euo pipefail
+          bash -n scripts/macos-build.sh
+          bash -n scripts/macos-package.sh
+
+      - name: Validate version consistency and publication parameters
+        id: meta
+        shell: bash
+        env:
+          INPUT_PUBLISH_MODE: ${{ inputs.publish_mode || 'none' }}
+          INPUT_TARGET_TAG: ${{ inputs.target_release_tag || '' }}
+        run: |
+          set -euo pipefail
+
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+
+          node - <<'NODE'
+          const fs = require("node:fs");
+
+          const propsXml = fs.readFileSync("Directory.Build.props", "utf8");
+          const verMatch = propsXml.match(/<Version>([^<]+)<\/Version>/);
+          const infoMatch = propsXml.match(/<InformationalVersion>([^<]+)<\/InformationalVersion>/);
+          if (!verMatch || !infoMatch) {
+            throw new Error("Directory.Build.props must define <Version> and <InformationalVersion>.");
+          }
+
+          const projectVersion = verMatch[1].trim();
+          const infoVersion = infoMatch[1].trim();
+          const webPkg = JSON.parse(fs.readFileSync("src/MailChecker.Web/package.json", "utf8"));
+          const webVersion = String(webPkg.version || "").trim();
+
+          if (projectVersion !== infoVersion) {
+            throw new Error(`Directory.Build.props mismatch: Version='${projectVersion}', InformationalVersion='${infoVersion}'.`);
+          }
+          if (projectVersion !== webVersion) {
+            throw new Error(`Version mismatch: Directory.Build.props='${projectVersion}', package.json='${webVersion}'.`);
+          }
+
+          const semverRe = /^(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?$/;
+          const projParsed = projectVersion.match(semverRe);
+          if (!projParsed) {
+            throw new Error(`Invalid project version '${projectVersion}'.`);
+          }
+
+          const eventName = process.env.GITHUB_EVENT_NAME || "";
+          const ref = process.env.GITHUB_REF || "";
+          const refName = process.env.GITHUB_REF_NAME || "";
+          let publishMode = (process.env.INPUT_PUBLISH_MODE || "none").trim();
+          let targetTag = (process.env.INPUT_TARGET_TAG || "").trim();
+          let effectiveVersion = projectVersion;
+          let isTagPush = "false";
+
+          if (eventName === "push" && ref.startsWith("refs/tags/macos-v")) {
+            isTagPush = "true";
+            publishMode = "create-prerelease";
+            targetTag = refName;
+
+            const tagMatch = targetTag.match(/^macos-v(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?$/);
+            if (!tagMatch) {
+              throw new Error(
+                `Experimental macOS tag '${targetTag}' must match macos-vX.Y.Z or macos-vX.Y.Z-suffix.`,
+              );
+            }
+            const tagBase = tagMatch[1];
+            const tagFull = tagMatch[2] ? `${tagBase}-${tagMatch[2]}` : tagBase;
+            if (projectVersion !== tagFull && projectVersion !== tagBase) {
+              throw new Error(
+                `Experimental macOS tag '${targetTag}' does not match project version '${projectVersion}'.`,
+              );
+            }
+            effectiveVersion = tagFull;
+          } else if (eventName === "workflow_dispatch" && publishMode !== "none") {
+            if (!targetTag) {
+              throw new Error(`target_release_tag is required when publish_mode='${publishMode}'.`);
+            }
+            if (!/^[0-9A-Za-z._-]+$/.test(targetTag)) {
+              throw new Error(`Invalid target_release_tag '${targetTag}'.`);
+            }
+            if (publishMode === "create-prerelease" && !targetTag.startsWith("macos-v")) {
+              throw new Error(
+                `create-prerelease tags must start with 'macos-v' so they never collide with Windows/Linux v* releases (got '${targetTag}').`,
+              );
+            }
+          } else {
+            publishMode = "none";
+            targetTag = "";
+          }
+
+          const sourceDateEpoch = process.env.SOURCE_DATE_EPOCH || "";
+          if (!/^\d+$/.test(sourceDateEpoch)) {
+            throw new Error(`Invalid SOURCE_DATE_EPOCH: '${sourceDateEpoch}'.`);
+          }
+
+          const lines = [
+            `app_version=${effectiveVersion}`,
+            `source_date_epoch=${sourceDateEpoch}`,
+            `publish_mode=${publishMode}`,
+            `target_release_tag=${targetTag}`,
+            `is_tag_push=${isTagPush}`,
+          ].join("\n") + "\n";
+
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, lines, "utf8");
+          console.log(
+            `Validated macOS build: version=${effectiveVersion}, mode=${publishMode}, tag='${targetTag}', epoch=${sourceDateEpoch}`,
+          );
+          NODE
+
+  build-macos:
+    name: Build, Test, Smoke-Check & DMG (${{ matrix.name }})
+    needs: validate
+    runs-on: ${{ matrix.runs_on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Apple Silicon (arm64)
+            runs_on: macos-15
+            arch: arm64
+            rid: osx-arm64
+            expected_uname: arm64
+          - name: Intel (x64)
+            runs_on: macos-15-intel
+            arch: x64
+            rid: osx-x64
+            expected_uname: x86_64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify native macOS runner architecture
+        run: |
+          set -euo pipefail
+          actual="$(uname -m)"
+          echo "Runner macOS $(sw_vers -productVersion), arch=${actual}"
+          if [[ "${actual}" != "${{ matrix.expected_uname }}" ]]; then
+            echo "Expected runner arch '${{ matrix.expected_uname }}', got '${actual}'." >&2
+            exit 1
+          fi
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/MailChecker.Web/package-lock.json
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Check macOS build toolchain
+        run: ./scripts/macos-build.sh --check-deps
+
+      - name: Install, typecheck, and build Web frontend
+        run: |
+          set -euo pipefail
+          pushd src/MailChecker.Web >/dev/null
+          npm ci
+          npm run typecheck
+          npm run build
+          popd >/dev/null
+          test -f src/MailChecker.Web/dist/index.html
+          test -f src/MailChecker.Web/obj/bundled-npm-packages.json
+
+      - name: Build solution and run .NET 10 tests natively on macOS
+        run: |
+          set -euo pipefail
+          dotnet build MailChecker.sln -c Release 2>&1 | tee "$RUNNER_TEMP/build.log" || {
+            grep -i 'error' "$RUNNER_TEMP/build.log" | grep -v 'warning CA' | head -15 | sed 's/^/::error::/'
+            exit 1
+          }
+          dotnet test MailChecker.sln -c Release --no-build 2>&1 | tee "$RUNNER_TEMP/test.log" || {
+            grep -A5 '  Failed ' "$RUNNER_TEMP/test.log" | head -20 | sed 's/^/::error::/'
+            exit 1
+          }
+
+      - name: Configure optional Developer ID signing identity (defaults to local ad-hoc)
+        id: signing
+        env:
+          CERT_P12_B64: ${{ secrets.MACOS_SIGN_CERTIFICATE_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_SIGN_CERTIFICATE_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${CERT_P12_B64}" && -n "${CERT_PASSWORD}" && -n "${SIGN_IDENTITY}" ]]; then
+            KEYCHAIN_PATH="${RUNNER_TEMP}/mailchecker-signing.keychain-db"
+            KEYCHAIN_PASS="$(uuidgen)"
+            CERT_PATH="${RUNNER_TEMP}/signing-cert.p12"
+            printf '%s' "${CERT_P12_B64}" | base64 --decode > "${CERT_PATH}"
+
+            security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+            security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security import "${CERT_PATH}" -P "${CERT_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+            security set-key-partition-list -S apple-tool:,apple: -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+            security list-keychains -d user -s "${KEYCHAIN_PATH}" login.keychain-db
+            rm -f "${CERT_PATH}"
+
+            echo "identity=${SIGN_IDENTITY}" >> "${GITHUB_OUTPUT}"
+            echo "keychain=${KEYCHAIN_PATH}" >> "${GITHUB_OUTPUT}"
+            echo "Configured Developer ID signing identity."
+          else
+            echo "identity=-" >> "${GITHUB_OUTPUT}"
+            echo "keychain=" >> "${GITHUB_OUTPUT}"
+            echo "No Developer ID secrets configured; using local ad-hoc signing ('-')."
+          fi
+
+      - name: Build self-contained .app, package DMG, and run sterile DMG smoke checks
+        env:
+          APP_VERSION: ${{ needs.validate.outputs.app_version }}
+          SOURCE_DATE_EPOCH: ${{ needs.validate.outputs.source_date_epoch }}
+          MACOS_SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+        run: |
+          set -euo pipefail
+          ./scripts/macos-package.sh \
+            --arch "${{ matrix.arch }}" \
+            --skip-web \
+            --version "${APP_VERSION}" \
+            --source-date-epoch "${SOURCE_DATE_EPOCH}" \
+            --sign-identity "${MACOS_SIGN_IDENTITY}" \
+            --output-dir "publish/macos-${{ matrix.arch }}-release" 2>&1 | tee "$RUNNER_TEMP/package.log" || {
+            tail -15 "$RUNNER_TEMP/package.log" | sed 's/^/::error::/'
+            exit 1
+          }
+
+      - name: Clean up temporary signing keychain
+        if: always() && steps.signing.outputs.keychain != ''
+        run: |
+          security delete-keychain "${{ steps.signing.outputs.keychain }}" >/dev/null 2>&1 || true
+
+      - name: Upload per-architecture macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mailchecker-macos-${{ matrix.arch }}
+          path: |
+            publish/macos-${{ matrix.arch }}-release/MailChecker-*.dmg
+            publish/macos-${{ matrix.arch }}-release/SHA256SUMS.macos-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+
+  assemble-macos:
+    name: Assemble Combined macOS Checksums and Optional Experimental Publish
+    needs: [validate, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Download Apple Silicon DMG artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mailchecker-macos-arm64
+          path: publish/macos-combined
+
+      - name: Download Intel DMG artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mailchecker-macos-x64
+          path: publish/macos-combined
+
+      - name: Verify per-arch checksums and build combined SHA256SUMS.macos
+        env:
+          APP_VERSION: ${{ needs.validate.outputs.app_version }}
+        run: |
+          set -euo pipefail
+
+          OUT_DIR="publish/macos-combined"
+          ARM_DMG="MailChecker-${APP_VERSION}-macos-arm64.dmg"
+          X64_DMG="MailChecker-${APP_VERSION}-macos-x64.dmg"
+
+          (
+            cd "${OUT_DIR}"
+            sha256sum -c SHA256SUMS.macos-arm64
+            sha256sum -c SHA256SUMS.macos-x64
+            rm -f SHA256SUMS.macos-arm64 SHA256SUMS.macos-x64
+            sha256sum "${ARM_DMG}" "${X64_DMG}" > SHA256SUMS.macos
+            sha256sum -c SHA256SUMS.macos
+          )
+
+          EXPECTED="$(printf '%s\n' "${ARM_DMG}" "${X64_DMG}" "SHA256SUMS.macos" | LC_ALL=C sort)"
+          ACTUAL="$(find "${OUT_DIR}" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)"
+          if [[ "${ACTUAL}" != "${EXPECTED}" ]]; then
+            echo "Unexpected file set in ${OUT_DIR}:" >&2
+            diff -u <(printf '%s\n' "${EXPECTED}") <(printf '%s\n' "${ACTUAL}") || true
+            exit 1
+          fi
+
+          echo "Verified combined SHA256SUMS.macos:"
+          cat "${OUT_DIR}/SHA256SUMS.macos"
+
+      - name: Upload combined experimental macOS DMG bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: mailchecker-macos-experimental-dmg
+          path: publish/macos-combined/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create dedicated experimental macOS GitHub Prerelease
+        if: needs.validate.outputs.publish_mode == 'create-prerelease'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ needs.validate.outputs.app_version }}
+          TARGET_TAG: ${{ needs.validate.outputs.target_release_tag }}
+          IS_TAG_PUSH: ${{ needs.validate.outputs.is_tag_push }}
+        run: |
+          set -euo pipefail
+
+          ARM_DMG="MailChecker-${APP_VERSION}-macos-arm64.dmg"
+          X64_DMG="MailChecker-${APP_VERSION}-macos-x64.dmg"
+          NOTES_PATH="publish/macos-release-notes.md"
+
+          cat > "${NOTES_PATH}" <<EOF
+          ## Mail Checker ${APP_VERSION} for macOS (Experimental)
+
+          > **Experimental build:** These macOS DMGs are built and smoke-tested on GitHub Actions macOS runners (Apple Silicon \`arm64\` and Intel \`x86_64\`), but have **not** been Apple-notarized and require manual verification on real Mac hardware.
+
+          ### Assets
+          - **\`${ARM_DMG}\`** — self-contained macOS 14+ app bundle for **Apple Silicon (M1/M2/M3/M4)**.
+          - **\`${X64_DMG}\`** — self-contained macOS 14+ app bundle for **Intel Macs (x86_64)**.
+          - **\`SHA256SUMS.macos\`** — SHA-256 checksums for both DMG images.
+
+          ### Installation
+          1. Verify the download with \`shasum -a 256 -c --ignore-missing SHA256SUMS.macos\`.
+          2. Open the DMG matching your Mac architecture and drag **Mail Checker.app** into **Applications**.
+          3. No separate .NET runtime or Homebrew packages are required.
+
+          ### Important Experimental Limitations
+          - **Not Apple-notarized (ad-hoc signed by default):** Gatekeeper will warn on first launch. Do **not** disable Gatekeeper globally; if you trust this build after verifying checksums, open it via Finder right-click → **Open** or **System Settings → Privacy & Security → Open Anyway**.
+          - **Keychain & Login Items:** Ad-hoc signed builds may trigger macOS Keychain prompts after app updates, and login autostart (\`~/Library/LaunchAgents/org.mailchecker.app.plist\`) may need explicit approval in **System Settings → General → Login Items & Extensions**.
+          - **Manual checks still required:** Real-Mac visual verification of the menu bar bird icon on light/dark wallpapers, right-click/middle-click gestures, real Keychain persistence, macOS notification banners, and Finder/Applications launch.
+          EOF
+
+          GH_ARGS=(
+            release create "${TARGET_TAG}"
+            "publish/macos-combined/${ARM_DMG}"
+            "publish/macos-combined/${X64_DMG}"
+            "publish/macos-combined/SHA256SUMS.macos"
+            --prerelease
+            --title "MailChecker ${TARGET_TAG} (macOS Experimental)"
+            --notes-file "${NOTES_PATH}"
+          )
+          if [[ "${IS_TAG_PUSH}" == "true" ]]; then
+            GH_ARGS+=(--verify-tag)
+          else
+            GH_ARGS+=(--target "${GITHUB_SHA}")
+          fi
+
+          gh "${GH_ARGS[@]}"
+
+      - name: Attach experimental macOS DMGs to existing GitHub Release (without modifying Windows/Linux assets)
+        if: needs.validate.outputs.publish_mode == 'attach-to-release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_VERSION: ${{ needs.validate.outputs.app_version }}
+          TARGET_TAG: ${{ needs.validate.outputs.target_release_tag }}
+        run: |
+          set -euo pipefail
+
+          ARM_DMG="MailChecker-${APP_VERSION}-macos-arm64.dmg"
+          X64_DMG="MailChecker-${APP_VERSION}-macos-x64.dmg"
+
+          # Verify target release exists before uploading so we never accidentally create a release.
+          gh release view "${TARGET_TAG}" >/dev/null
+
+          gh release upload "${TARGET_TAG}" \
+            "publish/macos-combined/${ARM_DMG}" \
+            "publish/macos-combined/${X64_DMG}" \
+            "publish/macos-combined/SHA256SUMS.macos" \
+            --clobber

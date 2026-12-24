@@ -95,7 +95,7 @@ export interface GlobalSettingsDto {
   notificationsPausedUntilUtc?: string | null;
 }
 
-export type HostPlatform = "windows" | "linux";
+export type HostPlatform = "windows" | "linux" | "macos";
 
 export interface HostCapabilitiesDto {
   platform: HostPlatform;

@@ -71,6 +71,8 @@ jobs:
           set -euo pipefail
           bash -n scripts/linux-build.sh
           bash -n scripts/linux-package.sh
+          bash -n scripts/macos-build.sh
+          bash -n scripts/macos-package.sh
 
       - name: Install, typecheck, and build Web frontend
         run: |

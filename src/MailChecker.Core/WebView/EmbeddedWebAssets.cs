@@ -16,8 +16,13 @@ public sealed class EmbeddedWebAssets
     public const string LinuxVirtualOrigin = "mailchecker://app.mailchecker.local";
     public const string LinuxEntryUrl = "mailchecker://app.mailchecker.local/index.html";
 
+    public const string MacScheme = "mailchecker";
+    public const string MacVirtualOrigin = "mailchecker://app.mailchecker.local";
+    public const string MacEntryUrl = "mailchecker://app.mailchecker.local/index.html";
+
     public const string DefaultResourcePrefix = "MailChecker.App.WebDist.";
     public const string LinuxResourcePrefix = "MailChecker.Linux.WebDist.";
+    public const string MacResourcePrefix = "MailChecker.Mac.WebDist.";
 
     public const string ContentSecurityPolicy =
         "default-src 'none'; " +

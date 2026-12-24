@@ -31,7 +31,11 @@ public static class SettingsBackup
 
     public static void Export(string path, AppSettings settings)
     {
-        var liveFile = OperatingSystem.IsWindows() ? AppPaths.GetSettingsFilePath() : XdgPaths.GetSettingsFilePath();
+        var liveFile = OperatingSystem.IsWindows()
+            ? AppPaths.GetSettingsFilePath()
+            : OperatingSystem.IsMacOS()
+                ? MacPaths.GetSettingsFilePath()
+                : XdgPaths.GetSettingsFilePath();
         if (string.Equals(Path.GetFullPath(path), liveFile, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(Path.GetExtension(path), ".json", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException();

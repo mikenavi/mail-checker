@@ -145,11 +145,14 @@ export function isRunningInWebView2(): boolean {
 }
 
 export function getDefaultHostCapabilities(): HostCapabilitiesDto {
-  const isLinuxWebKit = getWebKitHandler() !== null;
+  const isWebKit = getWebKitHandler() !== null;
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /mac/i.test(navigator.platform || navigator.userAgent || "");
   return {
-    platform: isLinuxWebKit ? "linux" : "windows",
+    platform: isWebKit ? (isMac ? "macos" : "linux") : "windows",
     trayAvailable: true,
-    canExitFromWindow: isLinuxWebKit,
+    canExitFromWindow: isWebKit,
   };
 }
 

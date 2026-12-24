@@ -5,6 +5,8 @@
 Mail Checker monitors multiple IMAP accounts from the Windows or Linux system tray. It works with **Gmail**, **Yandex Mail**, **Mail.ru**, **Rambler**, and custom IMAP servers. Sign in with an app password and check mail even when your browser is closed.
 
 > **Linux users:** Prebuilt `.deb` (Debian/Ubuntu `amd64`) and portable `.tar.gz` (`linux-x64`) packages are published on [**GitHub Releases**](https://github.com/mikenavi/mail-checker/releases/latest). See the [Linux guide](docs/LINUX.md) for installation, runtime dependencies, packaging, and desktop compatibility.
+>
+> **macOS users (Experimental):** Self-contained Apple Silicon (`arm64`) and Intel (`x64`) `.dmg` builds are available via the dedicated experimental macOS workflow (`.github/workflows/macos.yml`). Experimental macOS builds are ad-hoc signed, **not Apple-notarized**, and require manual verification on real Mac hardware. See the [macOS Experimental guide](docs/MACOS.md) for installation, Gatekeeper/signing notes, and limitations.
 
 ## Download and Installation (Windows 10/11 and Linux x64)
 
@@ -137,17 +139,24 @@ See the [development guide](docs/DEVELOPMENT.md) for a first build, focused test
 
 ```text
 .github/
+  workflows/ci.yml                      # GitHub Actions: Linux and Windows solution build, web build, tests, and script syntax checks
+  workflows/macos.yml                   # GitHub Actions: experimental macOS arm64 + x64 builds, tests, sterile DMG smoke checks, and optional experimental publication
   workflows/release.yml                 # GitHub Actions: build, test, package, and publish Windows + Linux releases on v* tags
 MailChecker.sln
 Directory.Build.props                   # Shared build settings and explicit version 1.3.0
 scripts/
   export-linux-icons.mjs                # Exports deterministic Freedesktop hicolor SVG + PNG icons from checked-in assets
-  generate-third-party-notices.mjs      # Generates release THIRD_PARTY_NOTICES.md from restored Windows or Linux packages
+  export-macos-icns.mjs                 # Exports deterministic macOS MailChecker.icns (16..1024 px) from checked-in assets
+  generate-third-party-notices.mjs      # Generates release THIRD_PARTY_NOTICES.md from restored Windows, Linux, or macOS packages
   install.ps1                           # Installs/updates single EXE in %LocalAppData%\Programs\MailChecker
   linux-build.sh                        # Reproducible build, dependency check, and run script for Linux x64
   linux-package.sh                      # Reproducible Linux x64 portable .tar.gz and Debian/Ubuntu amd64 .deb packager
+  macos-build.sh                        # Reproducible self-contained macOS .app bundle builder and signer (arm64 / x64)
+  macos-package.sh                      # Reproducible macOS DMG packager with sterile packaged-.app smoke verification
 docs/
+  DEVELOPMENT.md                        # First build, focused checks, safe smoke checks, and release guide
   LINUX.md                              # Prebuilt Linux packages, dependencies, build/packaging steps, tray behavior, and limitations
+  MACOS.md                              # Experimental macOS Apple Silicon & Intel guide, DMG installation, signing/notarization caveats, and manual verification checklist
 src/
   MailChecker.Core/                     # Cross-platform core logic (net10.0)
     Imap/                               # MailKit IMAP TLS/IDLE client and worker coordinator
@@ -155,13 +164,13 @@ src/
     Models/                             # Mailbox config (no passwords), settings (language, trayMenuSize, etc.), state snapshots
     Presets/                            # Gmail, Yandex, Mail.ru, Rambler, and Other IMAP presets (EN/RU)
     Security/                           # Credential store interface, SecretRedactor, WebUrlValidator
-    Services/                           # Notification/delta engine, pause schedule, manual update checker, backoff, --exit, autostart (Windows/XDG), local Unix IPC
-    Storage/                            # Canonical paths (AppPaths for Windows, XdgPaths for Linux), atomic JSON store
+    Services/                           # Notification/delta engine, pause schedule, manual update checker, backoff, --exit, autostart (Windows/XDG/LaunchAgent), local Unix IPC
+    Storage/                            # Canonical paths (AppPaths for Windows, XdgPaths for Linux, MacPaths for macOS), atomic JSON store
     WebView/                            # Shared WebViewBridge IPC and EmbeddedWebAssets resource serving
   MailChecker.Web/                      # Shared settings frontend (React + TypeScript + Vite + Tailwind v4 + shadcn/ui)
     src/components/                     # Header, empty state, mail overview, mailbox list, editor, connection history, settings screen, delete dialog
     src/components/ui/                  # Genuine shadcn/ui components (Radix + Tailwind v4)
-    src/lib/                            # i18n dictionaries and context (EN/RU, Windows/Linux), IPC types, WebView2/WebKitGTK bridge, presets
+    src/lib/                            # i18n dictionaries and context (EN/RU, Windows/Linux/macOS), IPC types, WebView2/WebKit bridge, presets
   MailChecker.App/                      # Windows system tray host and thin WebView2 window (net10.0-windows)
     Assets/MailChecker.ico              # Static multi-size EXE and window icon (16..256 px)
     Platform/                           # Windows Credential Manager (advapi32), HKCU Run registry, browser launcher, sound
@@ -174,8 +183,15 @@ src/
     UI/                                 # GTK+WebKitGTK window, SNI/DBusMenu, GTK popups/GtkStatusIcon, icon renderer
     LinuxApplicationController.cs
     Program.cs
+  MailChecker.Mac/                      # Experimental macOS host: AppKit + WKWebView, NSStatusItem, Keychain (net10.0, no Mac workload required on Win/Linux)
+    Assets/entitlements.plist           # Hardened Runtime entitlements for optional Developer ID signing
+    Native/                             # Thin ARC Objective-C AppKit/WKWebView/Security/UserNotifications shim + C# P/Invoke wrapper
+    Platform/                           # Security.framework Keychain (no plaintext fallback), LaunchAgent autostart, NSWorkspace launcher, NSSound, UserNotifications
+    UI/                                 # NSWindow + WKWebView window, Retina menu bar bird renderer, menu bar model
+    MacApplicationController.cs
+    Program.cs
 tests/
-  MailChecker.Tests/                    # Automated tests for core logic, WebViewBridge, and Linux components using synthetic data (net10.0, xUnit)
+  MailChecker.Tests/                    # Automated tests for core logic, WebViewBridge, Linux, and macOS components using synthetic data (net10.0, xUnit)
 ```
 
 ## Building, Testing, and Publishing
@@ -287,7 +303,17 @@ Run after building (or install for the current user in `~/.local/bin/mailchecker
 ./scripts/linux-build.sh --install-user
 ```
 
-### 7. Command-Line Arguments
+### 7. Building and Packaging on macOS (Experimental — Apple Silicon `arm64` and Intel `x64`)
+
+See [docs/MACOS.md](docs/MACOS.md) for experimental DMG installation, signing/notarization caveats, macOS paths, Keychain storage, and required manual verification checks.
+
+```bash
+./scripts/macos-build.sh --check-deps
+./scripts/macos-package.sh --arch arm64
+./scripts/macos-package.sh --arch x64
+```
+
+### 8. Command-Line Arguments
 
 - `--minimized` (or `/minimized`) — start minimized to the system tray (used by the Windows startup entry).
 - `--exit` (or `/exit`) — gracefully shut down an already running instance via the shutdown event and `ExitApplication()`, waiting for the single-instance mutex to be released. If no instance is running, no UI is opened.
@@ -312,7 +338,7 @@ Run after building (or install for the current user in `~/.local/bin/mailchecker
 
 ## Limitations
 
-- The `MailChecker.App` desktop host targets **Windows 10/11** (`NotifyIcon`, WebView2, Windows Credential Manager via `advapi32.dll`, autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`). **Linux** uses the separate `MailChecker.Linux` host (GTK 3 + WebKit2GTK, StatusNotifierItem / DBusMenu + X11 `GtkStatusIcon` fallback, Freedesktop Secret Service, XDG paths); see [docs/LINUX.md](docs/LINUX.md) for Linux details and desktop environment limitations.
+- The `MailChecker.App` desktop host targets **Windows 10/11** (`NotifyIcon`, WebView2, Windows Credential Manager via `advapi32.dll`, autostart via `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`). **Linux** uses the separate `MailChecker.Linux` host (GTK 3 + WebKit2GTK, StatusNotifierItem / DBusMenu + X11 `GtkStatusIcon` fallback, Freedesktop Secret Service, XDG paths); see [docs/LINUX.md](docs/LINUX.md). **macOS (Experimental)** uses `MailChecker.Mac` (AppKit + `WKWebView`, `NSStatusItem`, `Security.framework` Keychain, `UNUserNotificationCenter`, LaunchAgent autostart, macOS 14+); experimental DMGs are ad-hoc signed, **not Apple-notarized**, and require manual verification on real Mac hardware — see [docs/MACOS.md](docs/MACOS.md).
 - Displaying the settings window requires **Microsoft Edge WebView2 Runtime (Evergreen)** (preinstalled on Windows 11 and most Windows 10 systems). If it is missing, the window displays a clear fallback screen with a download button while background mail checking and the system tray continue working.
 - Single-file `.exe` publishing uses `IncludeNativeLibrariesForSelfExtract=true` (extracting `WebView2Loader.dll` into the user's temporary directory); the WebView2 profile is stored in `%LocalAppData%\MailChecker\WebView2`.
 - The frontend (`src/MailChecker.Web/dist`) must be built before running `dotnet build` / `dotnet publish`; without `dist/index.html`, the project still compiles, but opening the settings window displays a notice that the embedded UI is missing.

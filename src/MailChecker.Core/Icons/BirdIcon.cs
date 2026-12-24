@@ -10,7 +10,9 @@ public static class BirdIcon
     private readonly record struct RgbaColor(byte R, byte G, byte B);
 
     private static readonly RgbaColor BirdWhite = new(255, 255, 255);      // #FFFFFF
+    private static readonly RgbaColor BirdDarkInk = new(24, 24, 27);       // #18181B (light macOS menu bar)
     private static readonly RgbaColor ErrorRed = new(239, 68, 68);         // #EF4444
+    private static readonly RgbaColor ErrorRedLightBg = new(220, 38, 38);  // #DC2626 (higher contrast on light menu bar)
     private static readonly RgbaColor UnreadOrange = new(251, 140, 0);     // #FB8C00
 
     /// <summary>
@@ -18,13 +20,22 @@ public static class BirdIcon
     /// on a transparent canvas without strokes (white normally, red on error), plus an optional
     /// bottom-right unread dot (orange for 1–9, red for 10+, absent for 0) independent of errors.
     /// </summary>
-    public static byte[] RenderTrayRgba(int totalUnread, bool hasErrors, bool isChecking = false, int size = 32)
+    public static byte[] RenderTrayRgba(int totalUnread, bool hasErrors, bool isChecking = false, int size = 32) =>
+        RenderTrayRgba(totalUnread, hasErrors, isChecking, size, darkInk: false);
+
+    /// <summary>
+    /// Renders the tray/menu-bar bird icon with selectable light or dark bird ink for adaptive
+    /// dark/light surfaces such as the macOS menu bar while preserving unread/error semantics.
+    /// </summary>
+    public static byte[] RenderTrayRgba(int totalUnread, bool hasErrors, bool isChecking, int size, bool darkInk)
     {
         var px = Math.Clamp(size, 16, 64);
         var frame = ResolveTrayFrame(px);
         var mask = ReadTrayMask(frame);
 
-        var birdColor = hasErrors ? ErrorRed : BirdWhite;
+        var birdColor = hasErrors
+            ? (darkInk ? ErrorRedLightBg : ErrorRed)
+            : (darkInk ? BirdDarkInk : BirdWhite);
         var pixels = new byte[px * px * 4];
 
         for (var y = 0; y < px; y++)
@@ -55,10 +66,46 @@ public static class BirdIcon
 
         if (totalUnread > 0)
         {
-            var dotColor = totalUnread >= HighUnreadDotThreshold ? ErrorRed : UnreadOrange;
+            var dotColor = totalUnread >= HighUnreadDotThreshold
+                ? (darkInk ? ErrorRedLightBg : ErrorRed)
+                : UnreadOrange;
             var radius = px * 0.17f;
             var center = px - radius - 0.25f;
             FillCircle(pixels, px, center, center, radius, dotColor);
+        }
+
+        return pixels;
+    }
+
+    /// <summary>
+    /// Renders a monochrome black-ink alpha mask suitable for macOS NSImage template rendering
+    /// when the menu bar icon is in the neutral idle state.
+    /// </summary>
+    public static byte[] RenderTemplateMaskRgba(int size = 36)
+    {
+        var px = Math.Clamp(size, 16, 64);
+        var frame = ResolveTrayFrame(px);
+        var mask = ReadTrayMask(frame);
+        var pixels = new byte[px * px * 4];
+
+        for (var y = 0; y < px; y++)
+        {
+            for (var x = 0; x < px; x++)
+            {
+                var alpha = px == frame
+                    ? mask[y * frame + x]
+                    : SampleMaskBilinear(mask, frame, px, x, y);
+                if (alpha == 0)
+                {
+                    continue;
+                }
+
+                var dst = (y * px + x) * 4;
+                pixels[dst] = 0;
+                pixels[dst + 1] = 0;
+                pixels[dst + 2] = 0;
+                pixels[dst + 3] = alpha;
+            }
         }
 
         return pixels;
