@@ -106,9 +106,12 @@ internal sealed class GtkTrayPopupPresenter : IDisposable
                 background-color: {{bg}};
                 color: {{fg}};
                 border: 1px solid {{border}};
-                padding: {{spec.MenuVerticalPadding96}}px 0px;
+                border-radius: 8px;
+                padding: {{spec.MenuVerticalPadding96}}px 4px;
             }
             menu.mc-tray-menu menuitem {
+                border-radius: 6px;
+                margin: 1px 0;
                 padding: {{padY}}px 10px;
                 font-size: {{fontPt}}pt;
                 color: {{fg}};

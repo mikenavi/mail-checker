@@ -28,6 +28,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private readonly Control _uiMarshaller;
     private readonly NotifyIcon _notifyIcon;
+    private readonly CleanMenuRenderer _trayMenuRenderer = new();
     private readonly ContextMenuStrip _trayMenu;
     private readonly EventWaitHandle? _activationEvent;
     private readonly EventWaitHandle? _exitEvent;
@@ -347,13 +348,15 @@ internal sealed class TrayApplicationContext : ApplicationContext
     {
         var menu = new ContextMenuStrip
         {
-            Renderer = new CleanMenuRenderer(),
+            Renderer = _trayMenuRenderer,
             BackColor = Theme.Surface,
             ForeColor = Theme.TextPrimary,
             ShowImageMargin = true,
             ShowCheckMargin = false,
             ShowItemToolTips = showItemToolTips
         };
+        menu.HandleCreated += (s, _) => { if (s is ToolStripDropDownMenu m) ApplyTrayPopupChrome(m); };
+        menu.Opening += (s, _) => { if (s is ToolStripDropDownMenu m) ApplyTrayPopupChrome(m); };
         ApplyMenuContainerMetrics(menu, _settings.TrayMenuSize);
         return menu;
     }
@@ -365,12 +368,48 @@ internal sealed class TrayApplicationContext : ApplicationContext
             return;
         }
 
-        dropDown.Renderer = _trayMenu.Renderer;
+        dropDown.Renderer = _trayMenuRenderer;
         dropDown.BackColor = Theme.Surface;
         dropDown.ForeColor = Theme.TextPrimary;
         dropDown.ShowImageMargin = true;
         dropDown.ShowCheckMargin = false;
-        dropDown.Opening += (_, _) => ApplyMenuMetrics(dropDown, _settings.TrayMenuSize, fallbackDpi: ResolveMenuDpi(_trayMenu));
+        dropDown.HandleCreated += (s, _) => { if (s is ToolStripDropDownMenu m) ApplyTrayPopupChrome(m); };
+        dropDown.Opening += (_, _) =>
+        {
+            ApplyMenuMetrics(dropDown, _settings.TrayMenuSize, fallbackDpi: ResolveMenuDpi(_trayMenu));
+            ApplyTrayPopupChrome(dropDown);
+        };
+    }
+
+    private void ApplyTrayPopupChrome(ToolStripDropDownMenu menu)
+    {
+        if (menu.IsHandleCreated)
+        {
+            _trayMenuRenderer.SkipSquareBorder = NativeDarkMode.ApplyRoundedPopupChrome(menu.Handle);
+        }
+    }
+
+    private void ApplyThemeToTrayMenus()
+    {
+        foreach (var menu in new ToolStripDropDownMenu?[]
+        {
+            _trayMenu,
+            _mailboxMenu,
+            _pauseAlertsMenuItem.DropDown as ToolStripDropDownMenu,
+            _languageMenuItem.DropDown as ToolStripDropDownMenu,
+            _themeMenuItem.DropDown as ToolStripDropDownMenu
+        })
+        {
+            if (menu is null)
+            {
+                continue;
+            }
+
+            menu.BackColor = Theme.Surface;
+            menu.ForeColor = Theme.TextPrimary;
+            ApplyTrayPopupChrome(menu);
+            menu.Invalidate();
+        }
     }
 
     private int ResolveMenuDpi(ToolStripDropDownMenu menu, int? fallbackDpi = null)
@@ -792,12 +831,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             Theme.Skin = _settings.Skin;
             UpdateServiceMenuTexts();
-            foreach (var menu in _appliedMenuStyles.Keys)
-            {
-                menu.BackColor = Theme.Surface;
-                menu.ForeColor = Theme.TextPrimary;
-                menu.Invalidate();
-            }
+            ApplyThemeToTrayMenus();
             _mainForm?.ApplyTheme();
         }
         var restart = mailboxId != null && !string.IsNullOrEmpty(password)

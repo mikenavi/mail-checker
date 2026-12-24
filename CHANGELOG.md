@@ -14,6 +14,7 @@ GitHub Releases use the matching version section from this file as release notes
 
 ### Changed
 - Release the embedded WebView after the settings window stays hidden to the tray/menu bar for 20 seconds on Windows, Linux, and macOS, while keeping background IMAP monitoring, unsaved drafts, password input, open dialogs, active operations, and pending tray commands intact.
+- Applied rounded Windows 11 DWM popup corners and matching borders across all tray menus and submenus (with square border fallback on Windows 10), and aligned Linux X11 GTK tray menus with the same rounded style.
 - Declared explicit GLib and GdkPixbuf dependencies in the Linux `.deb` package and added byte-for-byte binary integrity checks across all Linux packages.
 
 ## [macos-v1.3.0-exp.1] - 2026-12-24

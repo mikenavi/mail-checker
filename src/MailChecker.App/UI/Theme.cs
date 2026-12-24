@@ -134,10 +134,13 @@ internal enum TrayMenuCountTone
 /// </summary>
 internal sealed class CleanMenuRenderer : ToolStripProfessionalRenderer
 {
-    public CleanMenuRenderer()
+    public bool SkipSquareBorder { get; set; }
+
+    public CleanMenuRenderer(bool skipSquareBorder = false)
         : base(new CleanMenuColorTable())
     {
         RoundedEdges = false;
+        SkipSquareBorder = skipSquareBorder;
     }
 
     protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
@@ -148,6 +151,11 @@ internal sealed class CleanMenuRenderer : ToolStripProfessionalRenderer
 
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
     {
+        if (SkipSquareBorder)
+        {
+            return;
+        }
+
         var rect = new Rectangle(0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1);
         using var pen = new Pen(Theme.BorderStrong, 1f);
         e.Graphics.DrawRectangle(pen, rect);
@@ -227,8 +235,9 @@ internal sealed class CleanMenuRenderer : ToolStripProfessionalRenderer
         var cy = e.Item.Height / 2f;
         var r = Math.Max(3.5f, size * 0.34f);
         var strokeWidth = Math.Max(1.35f, size * 0.10f);
+        var checkColor = e.Item.Enabled ? Theme.TextPrimary : Theme.TextDisabled;
 
-        using var pen = new Pen(Theme.TextPrimary, strokeWidth)
+        using var pen = new Pen(checkColor, strokeWidth)
         {
             StartCap = LineCap.Round,
             EndCap = LineCap.Round,
