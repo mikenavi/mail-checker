@@ -3,7 +3,9 @@
     Installs or updates Mail Checker for the current Windows user.
 
 .DESCRIPTION
-    Copies MailChecker.exe or MailChecker-Standalone.exe to
+    Copies a single-file Mail Checker Windows executable (MailChecker.exe,
+    MailChecker-<version>-win-x64-portable.exe, MailChecker-<version>-win-x64-net10.exe, or
+    legacy MailChecker-Standalone.exe) to
     %LocalAppData%\Programs\MailChecker\MailChecker.exe.
     Settings and logs in %LocalAppData%\MailChecker and passwords in Windows Credential Manager stay intact.
     The script asks the running instance to exit using --exit.
@@ -15,7 +17,7 @@
     powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker-Standalone.exe
+    powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker-1.5.0-win-x64-portable.exe
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\publish\MailChecker.exe -NoLaunch
@@ -39,8 +41,10 @@ $SingleInstanceMutexName = 'Local\MailChecker_WinForms_SingleInstance_Mutex'
 
 function Get-CurrentSessionMailCheckerProcesses {
     $currentSessionId = (Get-Process -Id $PID).SessionId
-    $procs = [System.Diagnostics.Process[]]@(Get-Process -Name 'MailChecker', 'MailChecker-Standalone' -ErrorAction SilentlyContinue | Where-Object {
-        $_.Id -ne $PID -and $_.SessionId -eq $currentSessionId
+    $procs = [System.Diagnostics.Process[]]@(Get-Process -Name 'MailChecker', 'MailChecker-*' -ErrorAction SilentlyContinue | Where-Object {
+        $_.Id -ne $PID -and
+        $_.SessionId -eq $currentSessionId -and
+        $_.ProcessName -notlike '*setup*'
     })
     return , $procs
 }
@@ -255,12 +259,21 @@ if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 
 if ([string]::IsNullOrWhiteSpace($SourceExe)) {
+    $dynamicCandidates = @()
+    foreach ($dir in @((Join-Path $repoRoot 'publish\release'), (Join-Path $repoRoot 'publish\windows-release'))) {
+        if (Test-Path -LiteralPath $dir -PathType Container) {
+            $dynamicCandidates += Get-ChildItem -LiteralPath $dir -Filter 'MailChecker-*-win-x64-portable.exe' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+            $dynamicCandidates += Get-ChildItem -LiteralPath $dir -Filter 'MailChecker-*-win-x64-net10.exe' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }
+        }
+    }
+
     $candidates = @(
         (Join-Path $repoRoot 'publish\MailChecker.exe'),
         (Join-Path $repoRoot 'publish\release\MailChecker.exe'),
         (Join-Path $repoRoot 'publish\windows-release\MailChecker.exe'),
         (Join-Path $repoRoot 'publish\framework-dependent\MailChecker.exe'),
-        (Join-Path $repoRoot 'src\MailChecker.App\bin\Release\net10.0-windows\win-x64\publish\MailChecker.exe'),
+        (Join-Path $repoRoot 'src\MailChecker.App\bin\Release\net10.0-windows\win-x64\publish\MailChecker.exe')
+    ) + $dynamicCandidates + @(
         (Join-Path $repoRoot 'publish\release\MailChecker-Standalone.exe'),
         (Join-Path $repoRoot 'publish\windows-release\MailChecker-Standalone.exe')
     )
@@ -273,7 +286,7 @@ if ([string]::IsNullOrWhiteSpace($SourceExe)) {
     }
 
     if ([string]::IsNullOrWhiteSpace($SourceExe)) {
-        Write-Host 'Could not find MailChecker.exe or MailChecker-Standalone.exe.' -ForegroundColor Red
+        Write-Host 'Could not find a published Mail Checker executable (MailChecker.exe or MailChecker-<version>-win-x64-{portable,net10}.exe).' -ForegroundColor Red
         Write-Host 'Specify -SourceExe <path> or publish a single-file executable:' -ForegroundColor Yellow
         Write-Host '  dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish'
         exit 1

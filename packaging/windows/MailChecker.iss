@@ -1,5 +1,5 @@
 ﻿; Mail Checker Windows x64 Installer (Inno Setup 6)
-; Packages the self-contained MailChecker-Standalone.exe (bundled .NET 10 runtime),
+; Packages the self-contained Windows portable executable (bundled .NET 10 runtime),
 ; checks for official Evergreen WebView2 Runtime (installing it automatically if missing),
 ; creates shortcuts, gracefully closes any running instance via --exit, and preserves
 ; user settings (%LocalAppData%\MailChecker) and Windows Credential Manager passwords.
@@ -13,7 +13,7 @@
 #endif
 
 #ifndef MySourceExe
-  #define MySourceExe "..\..\publish\windows-release\MailChecker-Standalone.exe"
+  #define MySourceExe "..\..\publish\windows-release\MailChecker-1.4.0-win-x64-portable.exe"
 #endif
 
 #ifndef MyLicenseFile
@@ -29,7 +29,7 @@
 #endif
 
 #ifndef MyOutputBaseFilename
-  #define MyOutputBaseFilename "MailChecker-Setup-" + MyAppVersion + "-win-x64"
+  #define MyOutputBaseFilename "MailChecker-" + MyAppVersion + "-win-x64-setup"
 #endif
 
 [Setup]

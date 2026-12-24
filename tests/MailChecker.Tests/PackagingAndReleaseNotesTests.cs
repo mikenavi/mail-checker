@@ -98,7 +98,8 @@ public sealed class PackagingAndReleaseNotesTests
         var iss = Encoding.UTF8.GetString(rawBytes, 3, rawBytes.Length - 3);
         Assert.Contains(@"DefaultDirName={localappdata}\Programs\MailChecker", iss, StringComparison.Ordinal);
         Assert.Contains("PrivilegesRequired=lowest", iss, StringComparison.Ordinal);
-        Assert.Contains("MailChecker-Standalone.exe", iss, StringComparison.Ordinal);
+        Assert.Contains("-win-x64-portable.exe", iss, StringComparison.Ordinal);
+        Assert.Contains("-win-x64-setup", iss, StringComparison.Ordinal);
         Assert.Contains("{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}", iss, StringComparison.Ordinal);
         Assert.Contains("https://go.microsoft.com/fwlink/p/?LinkId=2124703", iss, StringComparison.Ordinal);
         Assert.Contains("/silent /install", iss, StringComparison.Ordinal);
@@ -107,7 +108,7 @@ public sealed class PackagingAndReleaseNotesTests
         Assert.Contains("Name: \"russian\"", iss, StringComparison.Ordinal);
 
         var ps1 = File.ReadAllText(ps1Path);
-        Assert.Contains("MailChecker-Setup-", ps1, StringComparison.Ordinal);
+        Assert.Contains("-win-x64-setup", ps1, StringComparison.Ordinal);
         Assert.Contains("-RunInstallSmokeTest", ps1, StringComparison.Ordinal);
         Assert.Contains("Get-FileHash", ps1, StringComparison.Ordinal);
     }
@@ -151,18 +152,20 @@ public sealed class PackagingAndReleaseNotesTests
         var ciYml = File.ReadAllText(Path.Combine(repoRoot, ".github", "workflows", "ci.yml"));
         var changelog = File.ReadAllText(Path.Combine(repoRoot, "CHANGELOG.md"));
 
-        // Release workflow includes Windows Setup installer, portable/compact EXEs, Linux .tar.gz/.deb/.rpm, and CHANGELOG extraction.
+        // Release workflow includes canonical versioned Windows & Linux assets, unified title, and CHANGELOG extraction.
         Assert.Contains("scripts/windows-package.ps1", releaseYml, StringComparison.Ordinal);
-        Assert.Contains("MailChecker-Setup-${APP_VERSION}-win-x64.exe", releaseYml, StringComparison.Ordinal);
-        Assert.Contains("MailChecker-Standalone.exe", releaseYml, StringComparison.Ordinal);
-        Assert.Contains("MailChecker.exe", releaseYml, StringComparison.Ordinal);
+        Assert.Contains("MailChecker-${APP_VERSION}-win-x64-setup.exe", releaseYml, StringComparison.Ordinal);
+        Assert.Contains("MailChecker-${APP_VERSION}-win-x64-portable.exe", releaseYml, StringComparison.Ordinal);
+        Assert.Contains("MailChecker-${APP_VERSION}-win-x64-net10.exe", releaseYml, StringComparison.Ordinal);
         Assert.Contains("mailchecker-${RPM_VERSION}-1.x86_64.rpm", releaseYml, StringComparison.Ordinal);
+        Assert.Contains("--title \"Mail Checker ${RELEASE_TAG}\"", releaseYml, StringComparison.Ordinal);
         Assert.Contains("scripts/extract-release-notes.mjs", releaseYml, StringComparison.Ordinal);
         Assert.DoesNotContain("## Release Assets", releaseYml, StringComparison.Ordinal);
 
-        // macOS workflow extracts notes from CHANGELOG.md and forwards --arm64-cross-on-intel.
+        // macOS workflow extracts notes from CHANGELOG.md, uses unified title, and forwards --arm64-cross-on-intel.
         Assert.Contains("scripts/extract-release-notes.mjs", macosYml, StringComparison.Ordinal);
         Assert.Contains("--arm64-cross-on-intel", macosYml, StringComparison.Ordinal);
+        Assert.Contains("--title \"Mail Checker ${TARGET_TAG} (macOS Experimental)\"", macosYml, StringComparison.Ordinal);
         Assert.DoesNotContain("### Important Experimental Limitations", macosYml, StringComparison.Ordinal);
 
         // CI workflow verifies release notes extraction and Windows packaging scripts.

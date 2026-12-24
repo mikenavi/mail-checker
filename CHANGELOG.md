@@ -6,6 +6,9 @@ GitHub Releases use the matching version section from this file as release notes
 
 ## [Unreleased]
 
+### Changed
+- Standardized Windows release asset filenames to include version and architecture (`MailChecker-<version>-win-x64-setup.exe`, `MailChecker-<version>-win-x64-portable.exe`, `MailChecker-<version>-win-x64-net10.exe`) and aligned GitHub Release titles to `Mail Checker v<version>`.
+
 ## [v1.4.0] - 2026-12-24
 
 ### Added

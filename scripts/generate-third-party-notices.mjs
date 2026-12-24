@@ -1162,7 +1162,7 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
     );
   } else {
     lines.push(
-      "This file lists third-party components, licenses, and upstream copyright notices redistributed in MailChecker Windows release binaries (`MailChecker.exe` and `MailChecker-Standalone.exe`, target RID `" +
+      "This file lists third-party components, licenses, and upstream copyright notices redistributed in Mail Checker Windows release binaries (`MailChecker-<version>-win-x64-setup.exe`, `MailChecker-<version>-win-x64-portable.exe`, and `MailChecker-<version>-win-x64-net10.exe`, target RID `" +
         rid +
         "`).",
     );
@@ -1197,7 +1197,7 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
     );
   } else {
     lines.push(
-      "The web settings interface (`src/MailChecker.Web/dist`) is embedded as a resource in both `MailChecker.exe` and `MailChecker-Standalone.exe`.",
+      "The web settings interface (`src/MailChecker.Web/dist`) is embedded as a resource in all Windows release binaries (`MailChecker-<version>-win-x64-setup.exe`, `MailChecker-<version>-win-x64-portable.exe`, and `MailChecker-<version>-win-x64-net10.exe`).",
     );
   }
   lines.push("");
@@ -1228,7 +1228,7 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
     lines.push("## 3. Redistributed .NET NuGet Packages (direct and transitive, including WebView2 SDK)");
     lines.push("");
     lines.push(
-      "Bundled into both `MailChecker.exe` and `MailChecker-Standalone.exe`. Note that `Microsoft.Web.WebView2` (including `Microsoft.Web.WebView2.Core.dll`, `Microsoft.Web.WebView2.WinForms.dll`, and `WebView2Loader.dll`) is governed by the Microsoft Edge WebView2 SDK license terms reproduced verbatim below. The Microsoft Edge WebView2 Runtime itself is not bundled in either executable and is provided separately by Windows or installed by the user.",
+      "Bundled into all Windows release binaries. Note that `Microsoft.Web.WebView2` (including `Microsoft.Web.WebView2.Core.dll`, `Microsoft.Web.WebView2.WinForms.dll`, and `WebView2Loader.dll`) is governed by the Microsoft Edge WebView2 SDK license terms reproduced verbatim below. The Microsoft Edge WebView2 Runtime itself is not bundled in the executables and is provided separately by Windows or installed automatically by Setup when missing.",
     );
   }
   lines.push("");
@@ -1263,9 +1263,9 @@ function buildMarkdown({ sourceSections, npmPackages, nugetPackages, dotnetPacks
     );
   } else {
     lines.push(
-      "`MailChecker.exe` embeds the .NET 10 single-file apphost (`Microsoft.NETCore.App.Host." +
+      "The compact build (`MailChecker-<version>-win-x64-net10.exe`) embeds the .NET 10 single-file apphost (`Microsoft.NETCore.App.Host." +
         rid +
-        "`). `MailChecker-Standalone.exe` additionally bundles the self-contained .NET 10 runtime and Windows Desktop runtime packs (`Microsoft.NETCore.App.Runtime." +
+        "`). The portable build (`MailChecker-<version>-win-x64-portable.exe`) and Windows installer (`MailChecker-<version>-win-x64-setup.exe`) additionally bundle the self-contained .NET 10 runtime and Windows Desktop runtime packs (`Microsoft.NETCore.App.Runtime." +
         rid +
         "` and `Microsoft.WindowsDesktop.App.Runtime." +
         rid +

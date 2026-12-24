@@ -16,9 +16,9 @@ Prebuilt Windows and Linux binaries are published automatically on [**GitHub Rel
 
 | File | Description |
 | --- | --- |
-| `MailChecker-Setup-<version>-win-x64.exe` | **Recommended for Windows.** One-click per-user installer bundling the self-contained .NET 10 build, automatic check and installation of official Microsoft Edge WebView2 Runtime (Evergreen) if missing, Start Menu and optional Desktop shortcuts, and graceful in-place upgrades preserving settings and saved passwords. |
-| `MailChecker-Standalone.exe` | Windows portable standalone single-file build (**self-contained**, `win-x64`). Bundles the .NET 10 runtime and **does not require** installing .NET or running an installer. |
-| `MailChecker.exe` | Windows compact single-file build (**framework-dependent**, `win-x64`). Requires **.NET 10 Desktop Runtime (x64)** to be installed. |
+| `MailChecker-<version>-win-x64-setup.exe` | **Recommended for Windows.** One-click per-user installer bundling the self-contained .NET 10 build, automatic check and installation of official Microsoft Edge WebView2 Runtime (Evergreen) if missing, Start Menu and optional Desktop shortcuts, and graceful in-place upgrades preserving settings and saved passwords. |
+| `MailChecker-<version>-win-x64-portable.exe` | Windows portable standalone single-file build (**self-contained**, `win-x64`). Bundles the .NET 10 runtime and **does not require** installing .NET or running an installer. |
+| `MailChecker-<version>-win-x64-net10.exe` | Windows compact single-file build (**framework-dependent**, `win-x64`). Requires **.NET 10 Desktop Runtime (x64)** to be installed. |
 | `mailchecker_<version>_amd64.deb` | Debian / Ubuntu (`amd64`) package with a self-contained .NET 10 single-file `/usr/bin/mailchecker` binary, desktop entry, Freedesktop hicolor icons, legal notices, and declared runtime dependencies resolved automatically by `apt`. |
 | `mailchecker-<version>-1.x86_64.rpm` | Fedora / RHEL-compatible / openSUSE (`x86_64`) package with an unstripped self-contained .NET 10 single-file `/usr/bin/mailchecker` binary, desktop entry, Freedesktop hicolor icons, legal notices, and declared runtime dependencies resolved automatically by `dnf` / `zypper`. |
 | `mailchecker-<version>-linux-x64.tar.gz` | Portable Linux x64 archive with a self-contained .NET 10 single-file `mailchecker` binary, optional `./install-user.sh` desktop integration script, desktop entry template, icons, `README.txt`, `LICENSE`, and Linux `THIRD_PARTY_NOTICES.md`. |
@@ -28,19 +28,19 @@ Prebuilt Windows and Linux binaries are published automatically on [**GitHub Rel
 
 ### Installation and Running (Windows 10/11)
 
-1. **Recommended — Windows Installer (`MailChecker-Setup-<version>-win-x64.exe`, no manual PowerShell):**
-   - Download and run `MailChecker-Setup-1.4.0-win-x64.exe`.
+1. **Recommended — Windows Installer (`MailChecker-<version>-win-x64-setup.exe`, no manual PowerShell):**
+   - Download and run `MailChecker-<version>-win-x64-setup.exe` (in `v1.4.0` and earlier: `MailChecker-Setup-1.4.0-win-x64.exe`).
    - Installs the self-contained build (with bundled .NET 10) for the current user into `%LocalAppData%\Programs\MailChecker\MailChecker.exe` and creates a Start Menu shortcut (plus an optional Desktop shortcut).
    - Automatically checks whether **Microsoft Edge WebView2 Runtime (Evergreen)** is installed; if missing, Setup downloads and installs the official Microsoft Evergreen WebView2 Runtime as part of installation.
-   - **Upgrades:** Run the newer `MailChecker-Setup-<version>-win-x64.exe` directly. Setup gracefully stops a running Mail Checker instance via `--exit` (never force-killing), updates `%LocalAppData%\Programs\MailChecker\MailChecker.exe`, updates an already-enabled autostart path, and preserves all settings in `%LocalAppData%\MailChecker` and app passwords in Windows Credential Manager (`MailChecker:mailbox:*`). There is no background auto-updater on startup; use **Check for updates** in Settings whenever you want to check for a newer release.
+   - **Upgrades:** Run the newer `MailChecker-<version>-win-x64-setup.exe` directly. Setup gracefully stops a running Mail Checker instance via `--exit`, updates `%LocalAppData%\Programs\MailChecker\MailChecker.exe`, updates an already-enabled autostart path, and preserves all settings in `%LocalAppData%\MailChecker` and app passwords in Windows Credential Manager (`MailChecker:mailbox:*`). There is no background auto-updater on startup; use **Check for updates** in Settings whenever you want to check for a newer release.
 2. **Portable or compact direct launch (no installer):**
-   - Download `MailChecker-Standalone.exe` (self-contained, bundles .NET 10) or `MailChecker.exe` (compact, requires **.NET 10 Desktop Runtime x64**).
-   - Both executables are portable and filename-independent (`MailChecker-Standalone.exe` works out of the box under its own filename or renamed to `MailChecker.exe`).
+   - Download `MailChecker-<version>-win-x64-portable.exe` (self-contained, bundles .NET 10; in `v1.4.0` and earlier: `MailChecker-Standalone.exe`) or `MailChecker-<version>-win-x64-net10.exe` (compact, requires **.NET 10 Desktop Runtime x64**; in `v1.4.0` and earlier: `MailChecker.exe`).
+   - Both executables are portable and filename-independent — they work out of the box under their versioned filenames or renamed to `MailChecker.exe`.
    - When startup launch is enabled, `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` records the actual path of the running executable with `--minimized`. If you move the executable and launch the primary instance from the new path, an already enabled autostart entry updates automatically.
    - **Manual updates (portable/compact):** close the running Mail Checker instance via tray → **Exit** (or run `--exit`), then replace the EXE. Data in `%LocalAppData%\MailChecker` and app passwords in Windows Credential Manager are preserved.
 3. **Developer script installation from source** (optional, when cloning the repository):
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker-Standalone.exe
+   powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -SourceExe .\MailChecker-<version>-win-x64-portable.exe
    ```
 
 ### Installation and Running (Linux x64)
@@ -74,10 +74,10 @@ Before running, verify the integrity of the downloaded file against `SHA256SUMS`
 
 - **Windows (PowerShell):**
   ```powershell
-  Get-FileHash .\MailChecker-Setup-1.4.0-win-x64.exe -Algorithm SHA256
-  # or for portable / compact builds:
-  Get-FileHash .\MailChecker-Standalone.exe -Algorithm SHA256
-  Get-FileHash .\MailChecker.exe -Algorithm SHA256
+  Get-FileHash .\MailChecker-<version>-win-x64-setup.exe -Algorithm SHA256
+  # or for portable / net10 builds:
+  Get-FileHash .\MailChecker-<version>-win-x64-portable.exe -Algorithm SHA256
+  Get-FileHash .\MailChecker-<version>-win-x64-net10.exe -Algorithm SHA256
   ```
 - **Linux:**
   ```bash
@@ -86,11 +86,11 @@ Before running, verify the integrity of the downloaded file against `SHA256SUMS`
 
 ### Microsoft Edge WebView2 Runtime
 
-On **Windows 11** and most up-to-date **Windows 10** systems, the Evergreen WebView2 Runtime is already preinstalled. When you install via **`MailChecker-Setup-<version>-win-x64.exe`**, Setup checks for the official Evergreen WebView2 Runtime automatically and installs it during setup if it is missing. The portable/compact standalone EXEs (`MailChecker-Standalone.exe` and `MailChecker.exe`) embed only `WebView2Loader.dll`; if WebView2 Runtime is missing when running them directly, background mail checking and the system tray continue working, and opening the settings window displays a fallback screen with a link to the official Microsoft download.
+On **Windows 11** and most up-to-date **Windows 10** systems, the Evergreen WebView2 Runtime is already preinstalled. When you install via **`MailChecker-<version>-win-x64-setup.exe`**, Setup checks for the official Evergreen WebView2 Runtime automatically and installs it during setup if it is missing. The portable/compact standalone EXEs (`MailChecker-<version>-win-x64-portable.exe` and `MailChecker-<version>-win-x64-net10.exe`) embed only `WebView2Loader.dll`; if WebView2 Runtime is missing when running them directly, background mail checking and the system tray continue working, and opening the settings window displays a fallback screen with a link to the official Microsoft download.
 
 ### Unsigned Executables and Windows SmartScreen
 
-Release Windows installers and executables (`MailChecker-Setup-<version>-win-x64.exe`, `MailChecker-Standalone.exe`, and `MailChecker.exe`) are **not digitally signed (Authenticode)**, so Windows Defender SmartScreen may display a *"Windows protected your PC"* warning on first launch.
+Release Windows installers and executables (`MailChecker-<version>-win-x64-setup.exe`, `MailChecker-<version>-win-x64-portable.exe`, and `MailChecker-<version>-win-x64-net10.exe`) are **not digitally signed (Authenticode)**, so Windows Defender SmartScreen may display a *"Windows protected your PC"* warning on first launch.
 
 - Release files are built automatically in GitHub Actions from this repository's source code; verify them with `SHA256SUMS` or build locally from source using the instructions below.
 
@@ -111,9 +111,9 @@ Release Windows installers and executables (`MailChecker-Setup-<version>-win-x64
   - When starting minimized to the tray (or when mailboxes are already configured), the embedded WebView is not created until you open the settings window.
   - When you close the settings window to the tray (or macOS menu bar), the embedded WebView (WebView2 / WebKitGTK / WKWebView) is released automatically after a 20-second idle delay and lazily recreated on next open — freeing renderer/GPU memory while background IMAP monitoring, tray updates, notifications, and session history continue uninterrupted.
   - Unsaved mailbox drafts, password input, open confirmation/file dialogs, active operations (saving, testing connection, update checks, backup import/export), and pending tray commands automatically defer release so nothing is lost and secrets are never written to disk.
-- **Distribution (`v1.4.0`) and separation of app and data**:
-  - Windows offers a one-click Inno Setup installer (`MailChecker-Setup-<version>-win-x64.exe`, self-contained with automatic WebView2 check/install), plus portable self-contained `MailChecker-Standalone.exe` and compact framework-dependent `MailChecker.exe` — with no background auto-updater on startup.
-  - The canonical installation path is `%LocalAppData%\Programs\MailChecker\MailChecker.exe` (while `MailChecker-Standalone.exe` can also be run directly under its own filename), and user data remains separate in `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`) and **Windows Credential Manager** (`MailChecker:mailbox:<id>`).
+- **Distribution and separation of app and data**:
+  - Windows offers a one-click Inno Setup installer (`MailChecker-<version>-win-x64-setup.exe`, self-contained with automatic WebView2 check/install), plus portable self-contained `MailChecker-<version>-win-x64-portable.exe` and compact framework-dependent `MailChecker-<version>-win-x64-net10.exe` — with no background auto-updater on startup.
+  - The canonical installation path is `%LocalAppData%\Programs\MailChecker\MailChecker.exe` (while portable builds can also run directly under their own filenames), and user data remains separate in `%LocalAppData%\MailChecker` (`settings.json`, `logs\mailchecker.log`, `WebView2\`) and **Windows Credential Manager** (`MailChecker:mailbox:<id>`).
   - When moving the EXE, an already enabled autostart entry at `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` is automatically updated by the primary instance to the current path with `--minimized`; a disabled autostart setting is never enabled automatically, and a secondary instance cannot hijack the registry entry.
 - **Three settings themes and full localization (EN / RU)**:
   - In the **Theme** selector next to the language picker and in the tray menu, choose **Black** (default), **White**, or **Dark** (warm gray background). The selection persists across restarts.
@@ -249,13 +249,13 @@ dotnet build MailChecker.sln -c Release
 
 ### 4. Publish Single-File `.exe` Binaries for Windows (x64) and Release `THIRD_PARTY_NOTICES.md`
 
-- **Compact framework-dependent `MailChecker.exe`** (requires **.NET 10 Desktop Runtime**; `WebView2Loader.dll` is bundled inside via `IncludeNativeLibrariesForSelfExtract=true`):
+- **Compact framework-dependent `MailChecker-<version>-win-x64-net10.exe`** (requires **.NET 10 Desktop Runtime**; `WebView2Loader.dll` is bundled inside via `IncludeNativeLibrariesForSelfExtract=true`):
 
 ```bash
 dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o publish/framework-dependent
 ```
 
-- **Standalone self-contained `MailChecker-Standalone.exe`** (bundles .NET 10 and requires no separate .NET installation; rename the published executable to `MailChecker-Standalone.exe`):
+- **Portable self-contained `MailChecker-<version>-win-x64-portable.exe`** (bundles .NET 10 and requires no separate .NET installation):
 
 ```bash
 dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o publish/self-contained
@@ -267,7 +267,7 @@ dotnet publish src/MailChecker.App/MailChecker.App.csproj -c Release -r win-x64 
 node scripts/generate-third-party-notices.mjs --output publish/release/THIRD_PARTY_NOTICES.md --rid win-x64
 ```
 
-- **Build the Windows x64 Inno Setup installer** (requires Inno Setup 6 `ISCC.exe`, self-contained `MailChecker-Standalone.exe`, and generated `THIRD_PARTY_NOTICES.md`):
+- **Build the Windows x64 Inno Setup installer** (requires Inno Setup 6 `ISCC.exe`, the self-contained Windows portable EXE, and generated `THIRD_PARTY_NOTICES.md`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\windows-package.ps1
@@ -293,13 +293,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 
 Additional parameters:
 
-- `-SourceExe <path>` — specify a particular `MailChecker.exe` or `MailChecker-Standalone.exe` (by default, the script searches `publish\MailChecker.exe`, `publish\release\MailChecker.exe`, `publish\framework-dependent\MailChecker.exe`, etc.).
+- `-SourceExe <path>` — specify a particular published Windows executable (by default, the script searches `publish\MailChecker.exe`, `publish\release\MailChecker-*-win-x64-{portable,net10}.exe`, `publish\framework-dependent\MailChecker.exe`, and legacy `MailChecker-Standalone.exe`).
 - `-NoLaunch` — install or update the file without automatically launching it afterward.
 - `-NonInteractive` — do not wait for user input if an older running process must be closed manually (returns exit code `1` without modifying files).
 
 How the script handles updates safely:
 
-1. If a running Mail Checker instance (including `MailChecker-Standalone.exe` or a renamed copy) supports `--exit`, the script sends a graceful shutdown request and waits for the process to exit and release its single-instance mutex.
+1. If a running Mail Checker instance (including portable or renamed copies) supports `--exit`, the script sends a graceful shutdown request and waits for the process to exit and release its single-instance mutex.
 2. If an older version without `--exit` is running (exit code `2`) or the process does not exit in time, the script **does not force-kill the process and does not overwrite the running EXE** — it asks you to close the app manually from the tray (**Exit**) and continues only once the process has stopped.
 3. The executable is replaced via a temporary file in `%LocalAppData%\Programs\MailChecker` with rollback on failure.
 4. If autostart in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MailChecker` was already enabled, the path is updated to `%LocalAppData%\Programs\MailChecker\MailChecker.exe` with `--minimized`; a disabled autostart setting is never turned on.
@@ -378,7 +378,7 @@ Settings and logs may contain email addresses, mailbox names, webmail URLs, and 
 ## Third-Party Components
 
 - For source code: [copyright notices and UI component licenses](THIRD_PARTY_NOTICES.md).
-- For binary releases: an expanded `THIRD_PARTY_NOTICES.md` is generated during the build (`scripts/generate-third-party-notices.mjs`) from locally restored packages. The top-level release `THIRD_PARTY_NOTICES.md` covers the Windows binaries (`MailChecker.exe` and `MailChecker-Standalone.exe`, including npm, NuGet, Microsoft Edge WebView2 SDK, and .NET 10 runtime notices), while each Linux release package (`mailchecker-<version>-linux-x64.tar.gz` and `mailchecker_<version>_amd64.deb`) bundles its own Linux-specific `THIRD_PARTY_NOTICES.md` (npm, NuGet, and .NET 10 `linux-x64` runtime notices) and `LICENSE`.
+- For binary releases: an expanded `THIRD_PARTY_NOTICES.md` is generated during the build (`scripts/generate-third-party-notices.mjs`) from locally restored packages. The top-level release `THIRD_PARTY_NOTICES.md` covers the Windows binaries (`MailChecker-<version>-win-x64-{setup,portable,net10}.exe`, including npm, NuGet, Microsoft Edge WebView2 SDK, and .NET 10 runtime notices), while each Linux release package (`mailchecker-<version>-linux-x64.tar.gz`, `mailchecker_<version>_amd64.deb`, and `mailchecker-<version>-1.x86_64.rpm`) bundles its own Linux-specific `THIRD_PARTY_NOTICES.md` (npm, NuGet, and .NET 10 `linux-x64` runtime notices) and `LICENSE`.
 
 ## License
 

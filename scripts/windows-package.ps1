@@ -4,8 +4,8 @@
 
 .DESCRIPTION
     Compiles packaging\windows\MailChecker.iss with Inno Setup 6 (ISCC.exe) using the published
-    self-contained single-file MailChecker-Standalone.exe, LICENSE, and THIRD_PARTY_NOTICES.md.
-    Produces MailChecker-Setup-<version>-win-x64.exe in the output directory and verifies its
+    self-contained single-file Windows portable executable, LICENSE, and THIRD_PARTY_NOTICES.md.
+    Produces MailChecker-<version>-win-x64-setup.exe in the output directory and verifies its
     file version metadata and size. Optionally runs an isolated silent install/upgrade/uninstall
     smoke test when -RunInstallSmokeTest is specified (for CI runners).
 
@@ -89,6 +89,8 @@ $resolvedOutputDir = (Resolve-Path -LiteralPath $OutputDir).ProviderPath
 
 if ([string]::IsNullOrWhiteSpace($SourceExe)) {
     $candidates = @(
+        (Join-Path $resolvedOutputDir "MailChecker-$effectiveVersion-win-x64-portable.exe"),
+        (Join-Path $repoRoot "publish\windows-release\MailChecker-$effectiveVersion-win-x64-portable.exe"),
         (Join-Path $resolvedOutputDir 'MailChecker-Standalone.exe'),
         (Join-Path $repoRoot 'publish\windows-release\MailChecker-Standalone.exe'),
         (Join-Path $repoRoot 'publish\self-contained\MailChecker.exe')
@@ -100,7 +102,7 @@ if ([string]::IsNullOrWhiteSpace($SourceExe)) {
         }
     }
     if ([string]::IsNullOrWhiteSpace($SourceExe)) {
-        throw 'Could not find self-contained MailChecker-Standalone.exe. Publish it first or pass -SourceExe <path>.'
+        throw "Could not find self-contained MailChecker-$effectiveVersion-win-x64-portable.exe (or legacy MailChecker-Standalone.exe). Publish it first or pass -SourceExe <path>."
     }
 }
 if (-not (Test-Path -LiteralPath $SourceExe -PathType Leaf)) {
@@ -165,7 +167,7 @@ function Resolve-IsccExecutable {
 }
 
 $iscc = Resolve-IsccExecutable -ExplicitPath $IsccPath
-$outputBaseName = "MailChecker-Setup-$effectiveVersion-win-x64"
+$outputBaseName = "MailChecker-$effectiveVersion-win-x64-setup"
 $expectedSetupPath = Join-Path $resolvedOutputDir "$outputBaseName.exe"
 
 Write-Host "==> Compiling Windows installer ($outputBaseName.exe) with $iscc..."

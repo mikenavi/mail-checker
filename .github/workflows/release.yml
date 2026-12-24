@@ -203,6 +203,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "dotnet test failed with exit code $LASTEXITCODE" }
 
       - name: Publish single-file win-x64 binaries
+        env:
+          APP_VERSION: ${{ needs.validate.outputs.app_version }}
         run: |
           Set-StrictMode -Version Latest
           $ErrorActionPreference = 'Stop'
@@ -210,6 +212,8 @@ jobs:
           $fdDir = 'publish/framework-dependent'
           $scDir = 'publish/self-contained'
           $releaseDir = 'publish/windows-release'
+          $net10Name = "MailChecker-$($env:APP_VERSION)-win-x64-net10.exe"
+          $portableName = "MailChecker-$($env:APP_VERSION)-win-x64-portable.exe"
 
           foreach ($dir in @($fdDir, $scDir, $releaseDir)) {
             if (Test-Path -LiteralPath $dir) {
@@ -218,7 +222,7 @@ jobs:
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
           }
 
-          Write-Host 'Publishing framework-dependent single-file MailChecker.exe (win-x64)...'
+          Write-Host "Publishing framework-dependent single-file $net10Name (win-x64)..."
           dotnet publish src/MailChecker.App/MailChecker.App.csproj `
             -c Release `
             -r win-x64 `
@@ -235,9 +239,9 @@ jobs:
             $names = ($fdFiles | ForEach-Object { $_.FullName }) -join ', '
             throw "Framework-dependent publish must produce only MailChecker.exe, found: $names"
           }
-          Copy-Item -LiteralPath $fdFiles[0].FullName -Destination (Join-Path $releaseDir 'MailChecker.exe')
+          Copy-Item -LiteralPath $fdFiles[0].FullName -Destination (Join-Path $releaseDir $net10Name)
 
-          Write-Host 'Publishing self-contained single-file MailChecker-Standalone.exe (win-x64)...'
+          Write-Host "Publishing self-contained single-file $portableName (win-x64)..."
           dotnet publish src/MailChecker.App/MailChecker.App.csproj `
             -c Release `
             -r win-x64 `
@@ -255,11 +259,11 @@ jobs:
             $names = ($scFiles | ForEach-Object { $_.FullName }) -join ', '
             throw "Self-contained publish must produce only MailChecker.exe before renaming, found: $names"
           }
-          Copy-Item -LiteralPath $scFiles[0].FullName -Destination (Join-Path $releaseDir 'MailChecker-Standalone.exe')
+          Copy-Item -LiteralPath $scFiles[0].FullName -Destination (Join-Path $releaseDir $portableName)
 
-          $fdSize = (Get-Item -LiteralPath (Join-Path $releaseDir 'MailChecker.exe')).Length
-          $scSize = (Get-Item -LiteralPath (Join-Path $releaseDir 'MailChecker-Standalone.exe')).Length
-          Write-Host ("Published MailChecker.exe ({0:N2} MB) and MailChecker-Standalone.exe ({1:N2} MB)" -f ($fdSize / 1MB), ($scSize / 1MB))
+          $fdSize = (Get-Item -LiteralPath (Join-Path $releaseDir $net10Name)).Length
+          $scSize = (Get-Item -LiteralPath (Join-Path $releaseDir $portableName)).Length
+          Write-Host ("Published {0} ({1:N2} MB) and {2} ({3:N2} MB)" -f $net10Name, ($fdSize / 1MB), $portableName, ($scSize / 1MB))
 
           if ($scSize -le $fdSize) {
             throw "Self-contained binary ($scSize bytes) is not larger than framework-dependent binary ($fdSize bytes)."
@@ -308,14 +312,17 @@ jobs:
             }
           }
 
-          Invoke-ExeExitSmokeTest -ExePath 'publish/windows-release/MailChecker.exe'
-          Invoke-ExeExitSmokeTest -ExePath 'publish/windows-release/MailChecker-Standalone.exe'
+          $net10Path = "publish/windows-release/MailChecker-$($env:APP_VERSION)-win-x64-net10.exe"
+          $portablePath = "publish/windows-release/MailChecker-$($env:APP_VERSION)-win-x64-portable.exe"
+
+          Invoke-ExeExitSmokeTest -ExePath $net10Path
+          Invoke-ExeExitSmokeTest -ExePath $portablePath
 
           $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ('mailchecker-rename-check-' + [Guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
           try {
             $altStandalone = Join-Path $tempDir 'MailChecker-AltName.exe'
-            Copy-Item -LiteralPath 'publish/windows-release/MailChecker-Standalone.exe' -Destination $altStandalone
+            Copy-Item -LiteralPath $portablePath -Destination $altStandalone
             Invoke-ExeExitSmokeTest -ExePath $altStandalone
           }
           finally {
@@ -362,7 +369,7 @@ jobs:
           }
 
           & .\scripts\windows-package.ps1 `
-            -SourceExe 'publish/windows-release/MailChecker-Standalone.exe' `
+            -SourceExe "publish/windows-release/MailChecker-$($env:APP_VERSION)-win-x64-portable.exe" `
             -NoticesFile 'publish/windows-release/THIRD_PARTY_NOTICES.md' `
             -OutputDir 'publish/windows-release' `
             -Version $env:APP_VERSION `
@@ -376,9 +383,9 @@ jobs:
         with:
           name: release-assets-win-x64
           path: |
-            publish/windows-release/MailChecker-Setup-*-win-x64.exe
-            publish/windows-release/MailChecker.exe
-            publish/windows-release/MailChecker-Standalone.exe
+            publish/windows-release/MailChecker-*-win-x64-setup.exe
+            publish/windows-release/MailChecker-*-win-x64-portable.exe
+            publish/windows-release/MailChecker-*-win-x64-net10.exe
             publish/windows-release/THIRD_PARTY_NOTICES.md
           if-no-files-found: error
           retention-days: 1
@@ -513,7 +520,9 @@ jobs:
           set -euo pipefail
 
           RELEASE_DIR="publish/release"
-          WIN_SETUP_NAME="MailChecker-Setup-${APP_VERSION}-win-x64.exe"
+          WIN_SETUP_NAME="MailChecker-${APP_VERSION}-win-x64-setup.exe"
+          WIN_PORTABLE_NAME="MailChecker-${APP_VERSION}-win-x64-portable.exe"
+          WIN_NET10_NAME="MailChecker-${APP_VERSION}-win-x64-net10.exe"
           TAR_NAME="mailchecker-${APP_VERSION}-linux-x64.tar.gz"
           DEB_NAME="mailchecker_${DEB_VERSION}_amd64.deb"
           RPM_NAME="mailchecker-${RPM_VERSION}-1.x86_64.rpm"
@@ -522,8 +531,8 @@ jobs:
 
           HASHED_ASSETS=(
             "${WIN_SETUP_NAME}"
-            "MailChecker-Standalone.exe"
-            "MailChecker.exe"
+            "${WIN_PORTABLE_NAME}"
+            "${WIN_NET10_NAME}"
             "${TAR_NAME}"
             "${DEB_NAME}"
             "${RPM_NAME}"
@@ -560,8 +569,8 @@ jobs:
           EXPECTED_ALL="$(printf '%s\n' \
             "LICENSE" \
             "${WIN_SETUP_NAME}" \
-            "MailChecker-Standalone.exe" \
-            "MailChecker.exe" \
+            "${WIN_PORTABLE_NAME}" \
+            "${WIN_NET10_NAME}" \
             "SHA256SUMS" \
             "THIRD_PARTY_NOTICES.md" \
             "${TAR_NAME}" \
@@ -590,7 +599,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          WIN_SETUP_NAME="MailChecker-Setup-${APP_VERSION}-win-x64.exe"
+          WIN_SETUP_NAME="MailChecker-${APP_VERSION}-win-x64-setup.exe"
+          WIN_PORTABLE_NAME="MailChecker-${APP_VERSION}-win-x64-portable.exe"
+          WIN_NET10_NAME="MailChecker-${APP_VERSION}-win-x64-net10.exe"
           TAR_NAME="mailchecker-${APP_VERSION}-linux-x64.tar.gz"
           DEB_NAME="mailchecker_${DEB_VERSION}_amd64.deb"
           RPM_NAME="mailchecker-${RPM_VERSION}-1.x86_64.rpm"
@@ -603,8 +614,8 @@ jobs:
           GH_ARGS=(
             release create "${RELEASE_TAG}"
             "publish/release/${WIN_SETUP_NAME}"
-            "publish/release/MailChecker-Standalone.exe"
-            "publish/release/MailChecker.exe"
+            "publish/release/${WIN_PORTABLE_NAME}"
+            "publish/release/${WIN_NET10_NAME}"
             "publish/release/${TAR_NAME}"
             "publish/release/${DEB_NAME}"
             "publish/release/${RPM_NAME}"
@@ -612,7 +623,7 @@ jobs:
             "publish/release/THIRD_PARTY_NOTICES.md"
             "publish/release/LICENSE"
             --verify-tag
-            --title "MailChecker ${RELEASE_TAG}"
+            --title "Mail Checker ${RELEASE_TAG}"
             --notes-file "${NOTES_PATH}"
           )
           if [[ "${IS_PRERELEASE}" == "true" ]]; then

@@ -583,7 +583,7 @@ jobs:
             "publish/macos-combined/${X64_DMG}"
             "publish/macos-combined/SHA256SUMS.macos"
             --prerelease
-            --title "MailChecker ${TARGET_TAG} (macOS Experimental)"
+            --title "Mail Checker ${TARGET_TAG} (macOS Experimental)"
             --notes-file "${NOTES_PATH}"
           )
           if [[ "${IS_TAG_PUSH}" == "true" ]]; then
