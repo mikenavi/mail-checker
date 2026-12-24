@@ -438,12 +438,14 @@ rm -f "${RW_DMG}" "${DMG_OUTPUT_PATH}"
 
 hdiutil_with_retry() {
     local max_retries=5
+    local status
     local attempt=1
     while true; do
         if hdiutil "$@"; then
             return 0
+        else
+            status=$?
         fi
-        local status=$?
         if [[ "${attempt}" -ge "${max_retries}" ]]; then
             echo "Error: hdiutil failed after ${max_retries} attempts (exit ${status})." >&2
             return "${status}"

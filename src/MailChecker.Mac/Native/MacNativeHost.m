@@ -242,7 +242,7 @@ static NSColor *McColorForSkin(int32_t skinCode) {
 @property (nonatomic, strong) NSMenuItem *undoMenuItem;
 @property (nonatomic, strong) NSMenuItem *redoMenuItem;
 @property (nonatomic, strong) NSMenuItem *cutMenuItem;
-@property (nonatomic, strong) NSMenuItem *copyMenuItem;
+@property (nonatomic, strong) NSMenuItem *editCopyMenuItem;
 @property (nonatomic, strong) NSMenuItem *pasteMenuItem;
 @property (nonatomic, strong) NSMenuItem *selectAllMenuItem;
 @property (nonatomic, strong) NSMenuItem *windowMenuRootItem;
@@ -293,8 +293,8 @@ static McMacHostController *gHost = nil;
     [editMenu addItem:[NSMenuItem separatorItem]];
     self.cutMenuItem = [[NSMenuItem alloc] initWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
     [editMenu addItem:self.cutMenuItem];
-    self.copyMenuItem = [[NSMenuItem alloc] initWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
-    [editMenu addItem:self.copyMenuItem];
+    self.editCopyMenuItem = [[NSMenuItem alloc] initWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [editMenu addItem:self.editCopyMenuItem];
     self.pasteMenuItem = [[NSMenuItem alloc] initWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
     [editMenu addItem:self.pasteMenuItem];
     self.selectAllMenuItem = [[NSMenuItem alloc] initWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
@@ -861,7 +861,7 @@ void mc_mac_update_main_menu_titles(
         gHost.undoMenuItem.title = McStringFromUtf8(undoTitle);
         gHost.redoMenuItem.title = McStringFromUtf8(redoTitle);
         gHost.cutMenuItem.title = McStringFromUtf8(cutTitle);
-        gHost.copyMenuItem.title = McStringFromUtf8(copyTitle);
+        gHost.editCopyMenuItem.title = McStringFromUtf8(copyTitle);
         gHost.pasteMenuItem.title = McStringFromUtf8(pasteTitle);
         gHost.selectAllMenuItem.title = McStringFromUtf8(selectAllTitle);
         gHost.windowMenuRootItem.title = McStringFromUtf8(windowTitle);
