@@ -97,10 +97,17 @@ export interface GlobalSettingsDto {
 
 export type HostPlatform = "windows" | "linux" | "macos";
 
+export interface SystemTimeFormatDto {
+  locale: string;
+  use24Hour: boolean;
+  padHour: boolean;
+}
+
 export interface HostCapabilitiesDto {
   platform: HostPlatform;
   trayAvailable: boolean;
   canExitFromWindow: boolean;
+  timeFormat?: SystemTimeFormatDto | null;
 }
 
 export interface PendingAddMailboxAction {

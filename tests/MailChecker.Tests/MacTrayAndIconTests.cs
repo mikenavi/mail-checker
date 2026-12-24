@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using MailChecker.Core.Imap;
 using MailChecker.Core.Localization;
@@ -153,7 +154,8 @@ public sealed class MacTrayAndIconTests
             NotificationsPausedUntilUtc = now.AddHours(1)
         };
 
-        var utility = MacTrayMenuModelBuilder.BuildUtilityMenuItems(settings, state, now, tz);
+        var format24 = SystemTimeFormat.FromCulture(CultureInfo.GetCultureInfo("ru-RU"));
+        var utility = MacTrayMenuModelBuilder.BuildUtilityMenuItems(settings, state, now, tz, format24);
         Assert.Contains("Ящики (5)", utility[0].Label, StringComparison.Ordinal);
         Assert.NotNull(utility[0].Children);
         Assert.Equal(4, utility[0].Children!.Count);

@@ -102,7 +102,7 @@ export function MailboxList({
   onOpenWebmail,
   onRequestDelete,
 }: MailboxListProps) {
-  const { language, t } = useI18n();
+  const { t, timeFormat } = useI18n();
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropIndicator, setDropIndicator] = useState<DropIndicator | null>(
     null
@@ -226,7 +226,7 @@ export function MailboxList({
     }
 
     const mode = snapshot.usingIdle ? "IDLE" : t.mailboxList.statusPoll;
-    const time = formatShortLocalTime(snapshot.lastCheckedUtc, language);
+    const time = formatShortLocalTime(snapshot.lastCheckedUtc, timeFormat);
     return {
       text: time ? `${mode} ${time}` : mode,
       tone: "muted",

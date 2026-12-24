@@ -25,7 +25,7 @@ export function MailboxHistory({
   isChecking,
   onRefreshMailbox,
 }: MailboxHistoryProps) {
-  const { language, t } = useI18n();
+  const { t, timeFormat } = useI18n();
 
   return (
     <div className="flex flex-1 min-h-0 flex-col">
@@ -73,7 +73,7 @@ export function MailboxHistory({
         <ScrollArea type="auto" className="flex-1 min-h-0">
           <ul className="divide-y divide-border/70 px-4">
             {events.map((ev) => {
-              const localTime = formatEventLocalTime(ev.timestampUtc, language);
+              const localTime = formatEventLocalTime(ev.timestampUtc, timeFormat);
               return (
                 <li key={ev.id} className="space-y-1 py-2.5">
                   <div className="flex items-center justify-between gap-2">

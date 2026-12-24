@@ -47,22 +47,22 @@ Prebuilt Windows and Linux binaries are published automatically on [**GitHub Rel
 
 - **Debian / Ubuntu (`amd64` `.deb` package — recommended on Debian-based distros):**
   ```bash
-  sudo apt install ./mailchecker_1.4.0_amd64.deb
+  sudo apt install ./mailchecker_1.5.0_amd64.deb
   ```
   `apt` automatically installs the required desktop runtime libraries (GLib, GdkPixbuf, GTK 3, WebKit2GTK 4.1 or 4.0, `libsecret-1-0`, OpenSSL, CA certificates, and `xdg-utils`). Launch **Mail Checker** from your application menu or run `mailchecker`.
 - **Fedora / RHEL-compatible / openSUSE (`x86_64` `.rpm` package — recommended on RPM distros):**
   ```bash
   # Fedora / RHEL / AlmaLinux / Rocky Linux:
-  sudo dnf install ./mailchecker-1.4.0-1.x86_64.rpm
+  sudo dnf install ./mailchecker-1.5.0-1.x86_64.rpm
 
   # openSUSE:
-  sudo zypper install ./mailchecker-1.4.0-1.x86_64.rpm
+  sudo zypper install ./mailchecker-1.5.0-1.x86_64.rpm
   ```
   `dnf` / `zypper` automatically resolves GTK 3, WebKit2GTK, `libsecret`, OpenSSL, CA certificates, and `xdg-utils` via shared-library and package dependencies. The single-file binary is packaged unstripped and verified byte-for-byte.
 - **Portable archive (`.tar.gz`, any x64 Linux distribution):**
   ```bash
-  tar -xzf mailchecker-1.4.0-linux-x64.tar.gz
-  cd mailchecker-1.4.0-linux-x64
+  tar -xzf mailchecker-1.5.0-linux-x64.tar.gz
+  cd mailchecker-1.5.0-linux-x64
   ./mailchecker
   ```
   To add an application menu entry, Freedesktop icons, and `~/.local/bin/mailchecker` symlink for the current user, run `./install-user.sh` (or `./install-user.sh --uninstall` to remove it later without touching settings or passwords). If launched from a desktop menu with missing system libraries, Mail Checker displays a localized desktop diagnostic dialog/notification with exact install commands instead of failing silently.
@@ -158,7 +158,7 @@ See the [development guide](docs/DEVELOPMENT.md) for a first build, focused test
   workflows/release.yml                 # GitHub Actions: build, test, package, and publish Windows + Linux releases on v* tags
 CHANGELOG.md                            # Release changelog (source of truth for GitHub Release notes)
 MailChecker.sln
-Directory.Build.props                   # Shared build settings and explicit version 1.4.0
+Directory.Build.props                   # Shared build settings and explicit version 1.5.0
 packaging/
   windows/MailChecker.iss               # Inno Setup 6 installer definition (self-contained + Evergreen WebView2 check/install)
 scripts/
@@ -273,7 +273,7 @@ node scripts/generate-third-party-notices.mjs --output publish/release/THIRD_PAR
 powershell -ExecutionPolicy Bypass -File .\scripts\windows-package.ps1
 ```
 
-*(Pushing a `v*` tag such as `v1.4.0` runs [`.github/workflows/release.yml`](.github/workflows/release.yml) to build, test, package, verify checksums, and publish Windows and Linux releases using notes from `CHANGELOG.md`. Manual `workflow_dispatch` runs upload the combined bundle as a dry-run artifact.)*
+*(Pushing a `v*` tag such as `v1.5.0` runs [`.github/workflows/release.yml`](.github/workflows/release.yml) to build, test, package, verify checksums, and publish Windows and Linux releases using notes from `CHANGELOG.md`. Manual `workflow_dispatch` runs upload the combined bundle as a dry-run artifact.)*
 
 ### 5. Installing and Updating on Windows (Current User)
 

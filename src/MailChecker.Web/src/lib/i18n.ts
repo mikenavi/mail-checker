@@ -240,7 +240,7 @@ export interface Translations {
     pauseAlerts: string;
     pauseHint: string;
     pauseOneHour: string;
-    pauseUntilMorning: string;
+    pauseUntilMorning: (time: string) => string;
     pausedUntilStatus: (until: string) => string;
     resumeNow: string;
     testNotificationLabel: string;
@@ -528,7 +528,7 @@ const EN_TRANSLATIONS: Translations = {
     pauseHint:
       "Pauses sound and system notifications while keeping your settings intact. Mail checks and unread counters keep running.",
     pauseOneHour: "1 hour",
-    pauseUntilMorning: "Until 08:00",
+    pauseUntilMorning: (time) => `Until ${time}`,
     pausedUntilStatus: (until) => `Alerts paused until ${until}`,
     resumeNow: "Resume now",
     testNotificationLabel: "Test notification",
@@ -840,7 +840,7 @@ const RU_TRANSLATIONS: Translations = {
     pauseHint:
       "Приостанавливает звук и системные уведомления без изменения ваших настроек. Проверка почты и счётчики продолжают работать.",
     pauseOneHour: "1 час",
-    pauseUntilMorning: "До 08:00",
+    pauseUntilMorning: (time) => `До ${time}`,
     pausedUntilStatus: (until) => `Уведомления на паузе до ${until}`,
     resumeNow: "Возобновить",
     testNotificationLabel: "Тестовое уведомление",

@@ -72,7 +72,7 @@ export function MailboxOverview({
   onConfigureMailbox,
   onViewHistory,
 }: MailboxOverviewProps) {
-  const { language, t } = useI18n();
+  const { t, timeFormat } = useI18n();
 
   const enabledMailboxes = mailboxes.filter((m) => m.config.enabled);
   const disabledCount = mailboxes.length - enabledMailboxes.length;
@@ -101,7 +101,7 @@ export function MailboxOverview({
   }
 
   const latestCheckedUtc = getLatestCheckedUtc(enabledMailboxes, snapshotsById);
-  const latestCheckedTime = formatShortLocalTime(latestCheckedUtc, language);
+  const latestCheckedTime = formatShortLocalTime(latestCheckedUtc, timeFormat);
   const hasAttention = unreadItems.length > 0 || errorItems.length > 0;
   const reconnecting = state.mailboxes.some((m) => m.state === "reconnecting");
   const allPending =
@@ -189,7 +189,7 @@ export function MailboxOverview({
                     const webmailUrl = entry.config.webmailUrl.trim();
                     const checkedTime = formatShortLocalTime(
                       snapshot.lastCheckedUtc,
-                      language
+                      timeFormat
                     );
                     const modeLabel = snapshot.state === "reconnecting"
                       ? t.mailboxList.reconnecting
@@ -310,7 +310,7 @@ export function MailboxOverview({
                       t.mailboxList.untitled;
                     const checkedTime = formatShortLocalTime(
                       snapshot.lastCheckedUtc,
-                      language
+                      timeFormat
                     );
                     const isChecking = snapshot.state === "checking";
 

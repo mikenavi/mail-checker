@@ -189,6 +189,16 @@ internal sealed class MainForm : Form
         _bridge.SyncNotificationsPausedUntil(pausedUntilUtc);
     }
 
+    public void RefreshSystemTimeFormat()
+    {
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        _bridge.RefreshSystemTimeFormat();
+    }
+
     public void ApplyLanguage(string language)
     {
         if (IsDisposed)

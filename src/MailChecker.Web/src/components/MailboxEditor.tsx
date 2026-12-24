@@ -200,7 +200,7 @@ export function MailboxEditor({
   onClearFeedback,
   onDraftPresetChange,
 }: MailboxEditorProps) {
-  const { language, platform, t } = useI18n();
+  const { language, platform, timeFormat, t } = useI18n();
   const initial = createInitialFormState(
     isCreating,
     editingEntry,
@@ -435,7 +435,7 @@ export function MailboxEditor({
       );
     }
     const mode = snapshot.usingIdle ? "IDLE" : t.editor.statusPoll;
-    const time = formatShortLocalTime(snapshot.lastCheckedUtc, language);
+    const time = formatShortLocalTime(snapshot.lastCheckedUtc, timeFormat);
     return time ? `${mode} · ${time}` : mode;
   };
 

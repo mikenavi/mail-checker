@@ -26,7 +26,11 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { normalizeLanguage, SUPPORTED_LANGUAGES } from "@/lib/i18n";
 import { useI18n } from "@/lib/i18n-context";
-import { formatPauseUntil, getPollIntervalOptions } from "@/lib/presets";
+import {
+  formatMorningLocalTime,
+  formatPauseUntil,
+  getPollIntervalOptions,
+} from "@/lib/presets";
 import type {
   GlobalSettingsDto,
   NotificationPausePreset,
@@ -64,7 +68,7 @@ export function GlobalSettings({
   onUpdate,
   onActivityChange,
 }: GlobalSettingsProps) {
-  const { language, t } = useI18n();
+  const { language, t, timeFormat } = useI18n();
   const pollIntervalOptions = getPollIntervalOptions(language);
 
   const hasMatchingOption = pollIntervalOptions.some(
@@ -125,7 +129,8 @@ export function GlobalSettings({
     setUpdateError("");
   }, [language]);
 
-  const pausedUntilText = formatPauseUntil(pausedUntilUtc, language);
+  const pausedUntilText = formatPauseUntil(pausedUntilUtc, language, timeFormat);
+  const morningTime = formatMorningLocalTime(timeFormat);
   const alertsMutedOrPaused =
     Boolean(pausedUntilText) ||
     (!settings.soundEnabled && !settings.systemNotificationsEnabled);
@@ -308,7 +313,7 @@ export function GlobalSettings({
                   disabled={pauseBusy}
                   onClick={() => void onPauseAlerts("untilMorning")}
                 >
-                  {labels.pauseUntilMorning}
+                  {labels.pauseUntilMorning(morningTime)}
                 </Button>
               </div>
             </div>

@@ -64,12 +64,14 @@ public static class NotificationPauseSchedule
         DateTimeOffset pausedUntilUtc,
         DateTimeOffset nowUtc,
         string? language = null,
-        TimeZoneInfo? localTimeZone = null)
+        TimeZoneInfo? localTimeZone = null,
+        SystemTimeFormatInfo? timeFormat = null)
     {
         var tz = localTimeZone ?? TimeZoneInfo.Local;
         var localNow = TimeZoneInfo.ConvertTime(nowUtc.ToUniversalTime(), tz);
         var localUntil = TimeZoneInfo.ConvertTime(pausedUntilUtc.ToUniversalTime(), tz);
-        var timePart = localUntil.ToString("HH:mm", CultureInfo.InvariantCulture);
+        var fmt = timeFormat ?? SystemTimeFormat.GetCurrent();
+        var timePart = SystemTimeFormat.FormatShortTime(localUntil, fmt);
 
         if (localUntil.Date == localNow.Date)
         {
@@ -81,10 +83,7 @@ public static class NotificationPauseSchedule
             return AppStrings.PauseTomorrowTime(timePart, language);
         }
 
-        var culture = AppStrings.IsRussian(language)
-            ? CultureInfo.GetCultureInfo("ru-RU")
-            : CultureInfo.InvariantCulture;
-        return $"{localUntil.ToString("dd.MM", culture)} {timePart}";
+        return $"{SystemTimeFormat.FormatShortMonthDay(localUntil, fmt)} {timePart}";
     }
 }
 

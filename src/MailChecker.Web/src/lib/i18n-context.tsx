@@ -6,27 +6,31 @@ import {
   normalizeLanguage,
   type Translations,
 } from "./i18n";
-import type { HostPlatform } from "./types";
+import type { HostPlatform, SystemTimeFormatDto } from "./types";
 
 interface I18nContextValue {
   language: AppLanguage;
   platform: HostPlatform;
+  timeFormat?: SystemTimeFormatDto | null;
   t: Translations;
 }
 
 const I18nContext = createContext<I18nContextValue>({
   language: DEFAULT_LANGUAGE,
   platform: "windows",
+  timeFormat: null,
   t: getTranslations(DEFAULT_LANGUAGE, "windows"),
 });
 
 export function I18nProvider({
   language,
   platform = "windows",
+  timeFormat = null,
   children,
 }: {
   language: string | null | undefined;
   platform?: HostPlatform;
+  timeFormat?: SystemTimeFormatDto | null;
   children: ReactNode;
 }) {
   const normalized = normalizeLanguage(language);
@@ -34,9 +38,10 @@ export function I18nProvider({
     () => ({
       language: normalized,
       platform,
+      timeFormat,
       t: getTranslations(normalized, platform),
     }),
-    [normalized, platform]
+    [normalized, platform, timeFormat]
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

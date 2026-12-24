@@ -79,7 +79,7 @@ const EMPTY_STATE: AggregatedMailStateDto = {
 
 export default function App() {
   const [bootstrapped, setBootstrapped] = useState(false);
-  const [appVersion, setAppVersion] = useState("1.4.0");
+  const [appVersion, setAppVersion] = useState("1.5.0");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<GlobalSettingsDto>(DEFAULT_SETTINGS);
   const [host, setHost] = useState<HostCapabilitiesDto>(() =>
@@ -190,7 +190,7 @@ export default function App() {
     : null;
 
   const pausedUntilText = activePausedUntilUtc
-    ? formatPauseUntil(activePausedUntilUtc, language, nowMs)
+    ? formatPauseUntil(activePausedUntilUtc, language, host.timeFormat, nowMs)
     : "";
 
   const startCreateMailbox = useCallback(
@@ -687,7 +687,7 @@ export default function App() {
   ]);
 
   return (
-    <I18nProvider language={language} platform={host.platform}>
+    <I18nProvider language={language} platform={host.platform} timeFormat={host.timeFormat}>
       <TooltipProvider delayDuration={300}>
         <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
           <AppHeader

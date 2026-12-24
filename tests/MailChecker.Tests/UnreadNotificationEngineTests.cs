@@ -1,3 +1,4 @@
+using System.Globalization;
 using MailChecker.Core.Localization;
 using MailChecker.Core.Models;
 using MailChecker.Core.Presets;
@@ -330,22 +331,28 @@ public sealed class UnreadNotificationEngineTests
     public void NotificationPauseSchedule_CalculatesOneHourAndNextMorning_AndFormatsEnRu()
     {
         var tz = TimeZoneInfo.CreateCustomTimeZone("TestPlus3", TimeSpan.FromHours(3), "UTC+3", "UTC+3");
+        var format24 = SystemTimeFormat.FromCulture(CultureInfo.GetCultureInfo("ru-RU"));
+        var format12 = SystemTimeFormat.FromCulture(CultureInfo.GetCultureInfo("en-US"));
 
         // Local 01:30 (+03:00) -> same day 08:00 (+03:00)
         var earlyLocal = new DateTimeOffset(2026, 12, 24, 1, 30, 0, TimeSpan.FromHours(3));
         var morningSameDay = NotificationPauseSchedule.CalculatePauseUntilUtc(
             NotificationPausePreset.UntilMorning, earlyLocal, tz);
         Assert.Equal(new DateTimeOffset(2026, 12, 24, 8, 0, 0, TimeSpan.FromHours(3)).ToUniversalTime(), morningSameDay);
-        Assert.Equal("08:00", NotificationPauseSchedule.FormatUntil(morningSameDay!.Value, earlyLocal, AppLanguages.English, tz));
-        Assert.Equal("08:00", NotificationPauseSchedule.FormatUntil(morningSameDay.Value, earlyLocal, AppLanguages.Russian, tz));
+        Assert.Equal("08:00", NotificationPauseSchedule.FormatUntil(morningSameDay!.Value, earlyLocal, AppLanguages.English, tz, format24));
+        Assert.Equal("08:00", NotificationPauseSchedule.FormatUntil(morningSameDay.Value, earlyLocal, AppLanguages.Russian, tz, format24));
+        Assert.Equal("8:00 AM", NotificationPauseSchedule.FormatUntil(morningSameDay.Value, earlyLocal, AppLanguages.English, tz, format12));
+        Assert.Equal("8:00 AM", NotificationPauseSchedule.FormatUntil(morningSameDay.Value, earlyLocal, AppLanguages.Russian, tz, format12));
 
         // Local 08:00 (+03:00) -> next day 08:00 (+03:00)
         var atEightLocal = new DateTimeOffset(2026, 12, 24, 8, 0, 0, TimeSpan.FromHours(3));
         var morningNextDay = NotificationPauseSchedule.CalculatePauseUntilUtc(
             NotificationPausePreset.UntilMorning, atEightLocal, tz);
         Assert.Equal(new DateTimeOffset(2026, 12, 25, 8, 0, 0, TimeSpan.FromHours(3)).ToUniversalTime(), morningNextDay);
-        Assert.Equal("tomorrow 08:00", NotificationPauseSchedule.FormatUntil(morningNextDay!.Value, atEightLocal, AppLanguages.English, tz));
-        Assert.Equal("завтра 08:00", NotificationPauseSchedule.FormatUntil(morningNextDay.Value, atEightLocal, AppLanguages.Russian, tz));
+        Assert.Equal("tomorrow 08:00", NotificationPauseSchedule.FormatUntil(morningNextDay!.Value, atEightLocal, AppLanguages.English, tz, format24));
+        Assert.Equal("завтра 08:00", NotificationPauseSchedule.FormatUntil(morningNextDay.Value, atEightLocal, AppLanguages.Russian, tz, format24));
+        Assert.Equal("tomorrow 8:00 AM", NotificationPauseSchedule.FormatUntil(morningNextDay.Value, atEightLocal, AppLanguages.English, tz, format12));
+        Assert.Equal("завтра 8:00 AM", NotificationPauseSchedule.FormatUntil(morningNextDay.Value, atEightLocal, AppLanguages.Russian, tz, format12));
 
         // 1 hour preset & resume preset
         var oneHour = NotificationPauseSchedule.CalculatePauseUntilUtc(NotificationPausePreset.OneHour, atEightLocal, tz);
@@ -357,17 +364,18 @@ public sealed class UnreadNotificationEngineTests
     public void TrayTooltip_ShowsPausedStatusWhenActive_AndRespects127CharLimit()
     {
         var tz = TimeZoneInfo.CreateCustomTimeZone("TestUtc", TimeSpan.Zero, "UTC", "UTC");
+        var format24 = SystemTimeFormat.FromCulture(CultureInfo.GetCultureInfo("ru-RU"));
         var now = new DateTimeOffset(2026, 12, 24, 10, 0, 0, TimeSpan.Zero);
         var pauseUntil = now.AddHours(1);
         var engine = new UnreadNotificationEngine(() => now);
         engine.Configure([CreateMailbox("m1", "Work")], true, true, AppLanguages.English, pauseUntil);
         var (state, _) = engine.RecordSuccess("m1", unreadCount: 2, usingIdle: true, now);
 
-        var enTooltip = UnreadNotificationEngine.FormatTrayTooltip(state, AppLanguages.English, now, tz);
+        var enTooltip = UnreadNotificationEngine.FormatTrayTooltip(state, AppLanguages.English, now, tz, format24);
         Assert.Contains("paused until 11:00", enTooltip, StringComparison.Ordinal);
         Assert.True(enTooltip.Length <= UnreadNotificationEngine.MaxTrayTooltipLength);
 
-        var ruTooltip = UnreadNotificationEngine.FormatTrayTooltip(state, AppLanguages.Russian, now, tz);
+        var ruTooltip = UnreadNotificationEngine.FormatTrayTooltip(state, AppLanguages.Russian, now, tz, format24);
         Assert.Contains("пауза до 11:00", ruTooltip, StringComparison.Ordinal);
         Assert.True(ruTooltip.Length <= UnreadNotificationEngine.MaxTrayTooltipLength);
     }

@@ -25,7 +25,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 Use `apt` (recommended over raw `dpkg -i` so system runtime dependencies are resolved automatically):
 
 ```bash
-sudo apt install ./mailchecker_1.4.0_amd64.deb
+sudo apt install ./mailchecker_1.5.0_amd64.deb
 ```
 
 What the `.deb` package installs:
@@ -53,10 +53,10 @@ Use `dnf` or `zypper` so system runtime libraries are resolved automatically:
 
 ```bash
 # Fedora / RHEL / AlmaLinux / Rocky Linux:
-sudo dnf install ./mailchecker-1.4.0-1.x86_64.rpm
+sudo dnf install ./mailchecker-1.5.0-1.x86_64.rpm
 
 # openSUSE:
-sudo zypper install ./mailchecker-1.4.0-1.x86_64.rpm
+sudo zypper install ./mailchecker-1.5.0-1.x86_64.rpm
 ```
 
 What the `.rpm` package installs:
@@ -83,8 +83,8 @@ sudo dnf remove mailchecker
 Extract and run directly from any directory:
 
 ```bash
-tar -xzf mailchecker-1.4.0-linux-x64.tar.gz
-cd mailchecker-1.4.0-linux-x64
+tar -xzf mailchecker-1.5.0-linux-x64.tar.gz
+cd mailchecker-1.5.0-linux-x64
 ./mailchecker
 ```
 
@@ -180,7 +180,7 @@ Useful script options:
 Useful options (works on native Linux and WSL):
 
 - `--output-dir <dir>` — write packages and `SHA256SUMS.linux` to a custom directory (default: `publish/linux-release`).
-- `--source-date-epoch <sec>` — pin archive/package timestamps for reproducible builds (for example, `--source-date-epoch "$(git log -1 --format=%ct v1.4.0)"`; defaults to `$SOURCE_DATE_EPOCH` or the `HEAD` commit timestamp).
+- `--source-date-epoch <sec>` — pin archive/package timestamps for reproducible builds (for example, `--source-date-epoch "$(git log -1 --format=%ct v1.5.0)"`; defaults to `$SOURCE_DATE_EPOCH` or the `HEAD` commit timestamp).
 - `--skip-web` — reuse an already-built `src/MailChecker.Web/dist/index.html` and `src/MailChecker.Web/obj/bundled-npm-packages.json`.
 - `--skip-rpm` — build only `.tar.gz` and `.deb` on local environments where `rpmbuild` is not installed.
 - `--binary <path>` — package an already-built self-contained single-file `linux-x64` `mailchecker` binary without re-running `scripts/linux-build.sh`.

@@ -6,8 +6,14 @@ GitHub Releases use the matching version section from this file as release notes
 
 ## [Unreleased]
 
+## [v1.5.0] - 2026-12-25
+
 ### Changed
-- Standardized Windows release asset filenames to include version and architecture (`MailChecker-<version>-win-x64-setup.exe`, `MailChecker-<version>-win-x64-portable.exe`, `MailChecker-<version>-win-x64-net10.exe`) and aligned GitHub Release titles to `Mail Checker v<version>`.
+- Unified Russian app menus, dialogs, installer, and desktop entries under the **Mail Checker** name and polished localized wording.
+- Standardized Windows release asset filenames with explicit version and architecture (`MailChecker-<version>-win-x64-setup.exe`, `MailChecker-<version>-win-x64-portable.exe`, `MailChecker-<version>-win-x64-net10.exe`) and aligned GitHub Release titles to `Mail Checker v<version>`.
+
+### Fixed
+- Mailbox check times, event history timestamps, tray menus/tooltips, and notification pause labels now follow the operating system's regional time format (24-hour vs 12-hour clock) regardless of the app UI language, updating live on Windows when regional settings change and honoring `LC_ALL`/`LC_TIME` on Linux.
 
 ## [v1.4.0] - 2026-12-24
 

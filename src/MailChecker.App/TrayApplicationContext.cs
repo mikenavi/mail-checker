@@ -6,6 +6,7 @@ using MailChecker.Core.Models;
 using MailChecker.Core.Security;
 using MailChecker.Core.Services;
 using MailChecker.Core.Storage;
+using Microsoft.Win32;
 
 namespace MailChecker.App;
 
@@ -130,6 +131,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         _coordinator.StateChanged += OnCoordinatorStateChanged;
         _coordinator.MailIncreased += OnCoordinatorMailIncreased;
+        SystemEvents.UserPreferenceChanged += OnSystemUserPreferenceChanged;
 
         _coordinator.ApplySettings(_settings);
         _currentState = _coordinator.CurrentState;
@@ -937,6 +939,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         if (disposing && !_disposed)
         {
             _disposed = true;
+            SystemEvents.UserPreferenceChanged -= OnSystemUserPreferenceChanged;
             _activationWatchCts.Cancel();
             try
             {
@@ -966,6 +969,27 @@ internal sealed class TrayApplicationContext : ApplicationContext
         }
 
         base.Dispose(disposing);
+    }
+
+    private void OnSystemUserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category != UserPreferenceCategory.Locale || _exiting || _disposed)
+        {
+            return;
+        }
+
+        PostToUi(() =>
+        {
+            if (_exiting || _disposed)
+            {
+                return;
+            }
+
+            SystemTimeFormat.RefreshSystemCache();
+            UpdateServiceMenuTexts();
+            UpdateTrayVisuals(_currentState);
+            _mainForm?.RefreshSystemTimeFormat();
+        });
     }
 
     private void PostToUi(Action action)

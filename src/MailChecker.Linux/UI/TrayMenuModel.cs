@@ -124,10 +124,11 @@ public static class TrayMenuModelBuilder
         AppSettings settings,
         AggregatedMailState state,
         DateTimeOffset? nowUtc = null,
-        TimeZoneInfo? localTimeZone = null)
+        TimeZoneInfo? localTimeZone = null,
+        SystemTimeFormatInfo? timeFormat = null)
     {
         var nextId = 100;
-        return BuildServiceItems(settings, state, includeMailboxesSubmenu: false, ref nextId, nowUtc, localTimeZone);
+        return BuildServiceItems(settings, state, includeMailboxesSubmenu: false, ref nextId, nowUtc, localTimeZone, timeFormat);
     }
 
     /// <summary>
@@ -141,7 +142,8 @@ public static class TrayMenuModelBuilder
         AggregatedMailState state,
         bool embedMailboxesAtTop,
         DateTimeOffset? nowUtc = null,
-        TimeZoneInfo? localTimeZone = null)
+        TimeZoneInfo? localTimeZone = null,
+        SystemTimeFormatInfo? timeFormat = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(state);
@@ -153,11 +155,11 @@ public static class TrayMenuModelBuilder
         {
             items.AddRange(BuildMailboxItems(state, settings.Language, ref nextId));
             items.Add(new TrayMenuNode(nextId++, string.Empty, IsSeparator: true));
-            items.AddRange(BuildServiceItems(settings, state, includeMailboxesSubmenu: false, ref nextId, nowUtc, localTimeZone));
+            items.AddRange(BuildServiceItems(settings, state, includeMailboxesSubmenu: false, ref nextId, nowUtc, localTimeZone, timeFormat));
         }
         else
         {
-            items.AddRange(BuildServiceItems(settings, state, includeMailboxesSubmenu: true, ref nextId, nowUtc, localTimeZone));
+            items.AddRange(BuildServiceItems(settings, state, includeMailboxesSubmenu: true, ref nextId, nowUtc, localTimeZone, timeFormat));
         }
 
         return new TrayMenuNode(
@@ -229,7 +231,8 @@ public static class TrayMenuModelBuilder
         bool includeMailboxesSubmenu,
         ref int nextId,
         DateTimeOffset? nowUtc = null,
-        TimeZoneInfo? localTimeZone = null)
+        TimeZoneInfo? localTimeZone = null,
+        SystemTimeFormatInfo? timeFormat = null)
     {
         var lang = AppLanguages.Normalize(settings.Language);
         var items = new List<TrayMenuNode>();
@@ -271,7 +274,7 @@ public static class TrayMenuModelBuilder
         var activePause = NotificationPauseSchedule.NormalizeActive(settings.NotificationsPausedUntilUtc, effectiveNow);
         if (activePause.HasValue)
         {
-            var formattedUntil = NotificationPauseSchedule.FormatUntil(activePause.Value, effectiveNow, lang, localTimeZone);
+            var formattedUntil = NotificationPauseSchedule.FormatUntil(activePause.Value, effectiveNow, lang, localTimeZone, timeFormat);
             items.Add(new TrayMenuNode(
                 Id: nextId++,
                 Label: AppStrings.TrayMenuResumeAlerts(formattedUntil, lang),
@@ -286,7 +289,7 @@ public static class TrayMenuModelBuilder
                 ActionKind: TrayMenuActionKind.PauseNotificationsOneHour),
             new(
                 Id: nextId++,
-                Label: AppStrings.TrayMenuPauseUntilMorning(lang),
+                Label: AppStrings.TrayMenuPauseUntilMorning(lang, timeFormat),
                 ActionKind: TrayMenuActionKind.PauseNotificationsUntilMorning)
         };
         items.Add(new TrayMenuNode(

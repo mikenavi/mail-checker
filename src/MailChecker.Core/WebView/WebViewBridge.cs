@@ -16,12 +16,14 @@ namespace MailChecker.Core.WebView;
 public sealed record WebViewHostCapabilities(
     string Platform,
     bool TrayAvailable,
-    bool CanExitFromWindow)
+    bool CanExitFromWindow,
+    SystemTimeFormatInfo? TimeFormat = null)
 {
     public static WebViewHostCapabilities CreateDefault() => new(
         Platform: OperatingSystem.IsMacOS() ? "macos" : OperatingSystem.IsLinux() ? "linux" : "windows",
         TrayAvailable: true,
-        CanExitFromWindow: OperatingSystem.IsMacOS() || OperatingSystem.IsLinux());
+        CanExitFromWindow: OperatingSystem.IsMacOS() || OperatingSystem.IsLinux(),
+        TimeFormat: null);
 }
 
 /// <summary>
@@ -58,6 +60,7 @@ public sealed class WebViewBridge : IDisposable
     private readonly Func<string, Task<TestNotificationResult>>? _sendTestNotificationAsync;
     private readonly Func<DateTimeOffset> _clock;
     private readonly TimeZoneInfo _localTimeZone;
+    private readonly Func<SystemTimeFormatInfo> _timeFormatProvider;
     private readonly Action? _onRetentionStateChanged;
 
     private readonly object _sync = new();
@@ -67,6 +70,7 @@ public sealed class WebViewBridge : IDisposable
     private AppSettings _settings;
     private AggregatedMailState _latestState;
     private WebViewHostCapabilities _hostCapabilities;
+    private SystemTimeFormatInfo? _lastSentTimeFormat;
     private WebViewUiRetentionState _uiRetentionState;
     private int _activeHostOperations;
     private bool _lastNotifiedRetention;
@@ -96,7 +100,8 @@ public sealed class WebViewBridge : IDisposable
         Func<string, Task<TestNotificationResult>>? sendTestNotificationAsync = null,
         Func<DateTimeOffset>? clock = null,
         TimeZoneInfo? localTimeZone = null,
-        Action? onRetentionStateChanged = null)
+        Action? onRetentionStateChanged = null,
+        Func<SystemTimeFormatInfo>? timeFormatProvider = null)
     {
         _settings = initialSettings.Clone();
         _settings.Normalize();
@@ -118,6 +123,7 @@ public sealed class WebViewBridge : IDisposable
         _sendTestNotificationAsync = sendTestNotificationAsync;
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _localTimeZone = localTimeZone ?? TimeZoneInfo.Local;
+        _timeFormatProvider = timeFormatProvider ?? SystemTimeFormat.GetCurrent;
         _onRetentionStateChanged = onRetentionStateChanged;
     }
 
@@ -139,23 +145,68 @@ public sealed class WebViewBridge : IDisposable
     public void UpdateHostCapabilities(WebViewHostCapabilities capabilities)
     {
         ArgumentNullException.ThrowIfNull(capabilities);
-        bool shouldSend;
+        WebViewHostCapabilities? toSend = null;
         lock (_sync)
         {
-            if (_disposed || _hostCapabilities == capabilities)
+            if (_disposed)
+            {
+                return;
+            }
+
+            var resolved = ResolveEffectiveHostCapabilitiesUnsafe(capabilities);
+            var previous = _hostCapabilities with { TimeFormat = _hostCapabilities.TimeFormat ?? _lastSentTimeFormat };
+            if (previous == resolved)
             {
                 return;
             }
 
             _hostCapabilities = capabilities;
-            shouldSend = _isUiReady;
+            _lastSentTimeFormat = resolved.TimeFormat;
+            if (_isUiReady)
+            {
+                toSend = resolved;
+            }
         }
 
-        if (shouldSend)
+        if (toSend is not null)
         {
-            SendEvent("hostStateChanged", capabilities);
+            SendEvent("hostStateChanged", toSend);
         }
     }
+
+    public void RefreshSystemTimeFormat()
+    {
+        WebViewHostCapabilities? toSend = null;
+        lock (_sync)
+        {
+            if (_disposed || _hostCapabilities.TimeFormat is not null)
+            {
+                return;
+            }
+
+            var resolved = ResolveEffectiveHostCapabilitiesUnsafe(_hostCapabilities);
+            if (_lastSentTimeFormat == resolved.TimeFormat)
+            {
+                return;
+            }
+
+            _lastSentTimeFormat = resolved.TimeFormat;
+            if (_isUiReady)
+            {
+                toSend = resolved;
+            }
+        }
+
+        if (toSend is not null)
+        {
+            SendEvent("hostStateChanged", toSend);
+        }
+    }
+
+    private WebViewHostCapabilities ResolveEffectiveHostCapabilitiesUnsafe(WebViewHostCapabilities capabilities) =>
+        capabilities.TimeFormat is not null
+            ? capabilities
+            : capabilities with { TimeFormat = _timeFormatProvider() };
 
     public void UpdateLiveState(AggregatedMailState state)
     {
@@ -604,13 +655,16 @@ public sealed class WebViewBridge : IDisposable
 
             retentionChanged = CaptureRetentionTransitionUnsafe();
 
+            var effectiveHost = ResolveEffectiveHostCapabilitiesUnsafe(_hostCapabilities);
+            _lastSentTimeFormat = effectiveHost.TimeFormat;
+
             bootstrap = new BootstrapPayloadDto(
                 Settings: MapGlobalSettings(_settings),
                 Presets: ProviderPresets.GetAll(_settings.Language).Select(MapPreset).ToList(),
                 Mailboxes: BuildMailboxEntriesUnsafe(),
                 State: MapState(_latestState),
                 PendingAction: pending,
-                Host: _hostCapabilities,
+                Host: effectiveHost,
                 AppVersion: _updateChecker.CurrentVersion);
         }
 

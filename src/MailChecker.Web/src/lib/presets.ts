@@ -3,7 +3,12 @@ import {
   DEFAULT_LANGUAGE,
   getTranslations,
 } from "./i18n";
-import type { HostPlatform, ImapSecurityMode, ProviderPresetDto } from "./types";
+import type {
+  HostPlatform,
+  ImapSecurityMode,
+  ProviderPresetDto,
+  SystemTimeFormatDto,
+} from "./types";
 
 export const PRESET_IDS = {
   gmail: "gmail",
@@ -223,9 +228,60 @@ export function getShortPasswordHint(
   }
 }
 
+const timeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getCachedFormatter(
+  locale: string | undefined,
+  options: Intl.DateTimeFormatOptions,
+  cacheKey: string
+): Intl.DateTimeFormat {
+  const cached = timeFormatterCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat(locale, options);
+  } catch {
+    formatter = new Intl.DateTimeFormat(undefined, options);
+  }
+
+  if (timeFormatterCache.size >= 32) {
+    timeFormatterCache.clear();
+  }
+  timeFormatterCache.set(cacheKey, formatter);
+  return formatter;
+}
+
+function formatLocalTimeWithSystemFormat(
+  date: Date,
+  timeFormat: SystemTimeFormatDto | null | undefined,
+  includeSeconds: boolean
+): string {
+  if (timeFormat) {
+    const locale = timeFormat.locale.trim() || undefined;
+    const hour: "2-digit" | "numeric" = timeFormat.padHour ? "2-digit" : "numeric";
+    const hourCycle: "h23" | "h12" = timeFormat.use24Hour ? "h23" : "h12";
+    const options: Intl.DateTimeFormatOptions = includeSeconds
+      ? { hour, minute: "2-digit", second: "2-digit", hourCycle }
+      : { hour, minute: "2-digit", hourCycle };
+    const key = `t|${locale ?? ""}|${hour}|${hourCycle}|${includeSeconds ? 1 : 0}`;
+    return getCachedFormatter(locale, options, key).format(date);
+  }
+
+  // Standalone browser preview fallback (no native host): use OS/browser default locale.
+  const options: Intl.DateTimeFormatOptions = includeSeconds
+    ? { hour: "2-digit", minute: "2-digit", second: "2-digit" }
+    : { hour: "2-digit", minute: "2-digit" };
+  return getCachedFormatter(undefined, options, `t|default|${includeSeconds ? 1 : 0}`).format(
+    date
+  );
+}
+
 export function formatShortLocalTime(
   isoUtc: string | null,
-  language: AppLanguage = DEFAULT_LANGUAGE
+  timeFormat?: SystemTimeFormatDto | null
 ): string {
   if (!isoUtc) {
     return "";
@@ -234,26 +290,24 @@ export function formatShortLocalTime(
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  return date.toLocaleTimeString(language === "ru" ? "ru-RU" : "en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatLocalTimeWithSystemFormat(date, timeFormat, false);
 }
 
 export function formatEventLocalTime(
   isoUtc: string,
-  language: AppLanguage = DEFAULT_LANGUAGE
+  timeFormat?: SystemTimeFormatDto | null
 ): string {
   const date = new Date(isoUtc);
   if (Number.isNaN(date.getTime())) {
     return "";
   }
-  return date.toLocaleTimeString(language === "ru" ? "ru-RU" : "en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
+  return formatLocalTimeWithSystemFormat(date, timeFormat, true);
+}
+
+export function formatMorningLocalTime(
+  timeFormat?: SystemTimeFormatDto | null
+): string {
+  return formatLocalTimeWithSystemFormat(new Date(2000, 0, 1, 8, 0, 0), timeFormat, false);
 }
 
 export function isNotificationPauseActive(
@@ -270,6 +324,7 @@ export function isNotificationPauseActive(
 export function formatPauseUntil(
   isoUtc: string | null | undefined,
   language: AppLanguage = DEFAULT_LANGUAGE,
+  timeFormat?: SystemTimeFormatDto | null,
   nowMs: number = Date.now()
 ): string {
   if (!isoUtc) {
@@ -281,9 +336,7 @@ export function formatPauseUntil(
   }
 
   const now = new Date(nowMs);
-  const hh = String(target.getHours()).padStart(2, "0");
-  const mm = String(target.getMinutes()).padStart(2, "0");
-  const timePart = `${hh}:${mm}`;
+  const timePart = formatLocalTimeWithSystemFormat(target, timeFormat, false);
 
   const sameDay =
     target.getFullYear() === now.getFullYear() &&
@@ -302,7 +355,11 @@ export function formatPauseUntil(
     return language === "ru" ? `завтра ${timePart}` : `tomorrow ${timePart}`;
   }
 
-  const dd = String(target.getDate()).padStart(2, "0");
-  const mo = String(target.getMonth() + 1).padStart(2, "0");
-  return `${dd}.${mo} ${timePart}`;
+  const locale = timeFormat?.locale.trim() || undefined;
+  const datePart = getCachedFormatter(
+    locale,
+    { day: "2-digit", month: "2-digit" },
+    `md|${locale ?? "default"}`
+  ).format(target);
+  return `${datePart} ${timePart}`;
 }

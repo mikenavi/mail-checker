@@ -621,7 +621,8 @@ public sealed class UnreadNotificationEngine
         AggregatedMailState state,
         string? language = null,
         DateTimeOffset? nowUtc = null,
-        TimeZoneInfo? localTimeZone = null)
+        TimeZoneInfo? localTimeZone = null,
+        SystemTimeFormatInfo? timeFormat = null)
     {
         ArgumentNullException.ThrowIfNull(state);
 
@@ -659,7 +660,8 @@ public sealed class UnreadNotificationEngine
                 state.NotificationsPausedUntilUtc!.Value,
                 effectiveNow,
                 language,
-                localTimeZone);
+                localTimeZone,
+                timeFormat);
             sb.Append(" · ").Append(AppStrings.TrayTooltipPausedUntil(untilText, language));
         }
 

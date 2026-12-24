@@ -387,8 +387,13 @@ public static class AppStrings
     public static string TrayMenuPauseOneHour(string? language = null) =>
         Pick(language, "For 1 hour", "На 1 час");
 
-    public static string TrayMenuPauseUntilMorning(string? language = null) =>
-        Pick(language, "Until 08:00", "До 08:00");
+    public static string TrayMenuPauseUntilMorning(
+        string? language = null,
+        SystemTimeFormatInfo? timeFormat = null)
+    {
+        var morning = SystemTimeFormat.FormatMorningTime(timeFormat);
+        return Pick(language, $"Until {morning}", $"До {morning}");
+    }
 
     public static string TrayMenuResumeAlerts(string formattedUntil, string? language = null) =>
         Pick(language,

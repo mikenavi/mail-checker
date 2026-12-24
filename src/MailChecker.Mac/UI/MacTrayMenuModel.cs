@@ -101,7 +101,8 @@ public static class MacTrayMenuModelBuilder
         AppSettings settings,
         AggregatedMailState state,
         DateTimeOffset? nowUtc = null,
-        TimeZoneInfo? localTimeZone = null)
+        TimeZoneInfo? localTimeZone = null,
+        SystemTimeFormatInfo? timeFormat = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(state);
@@ -145,7 +146,7 @@ public static class MacTrayMenuModelBuilder
         var activePause = NotificationPauseSchedule.NormalizeActive(settings.NotificationsPausedUntilUtc, effectiveNow);
         if (activePause.HasValue)
         {
-            var formattedUntil = NotificationPauseSchedule.FormatUntil(activePause.Value, effectiveNow, lang, localTimeZone);
+            var formattedUntil = NotificationPauseSchedule.FormatUntil(activePause.Value, effectiveNow, lang, localTimeZone, timeFormat);
             items.Add(new MacMenuNode(
                 Id: nextId++,
                 Label: AppStrings.TrayMenuResumeAlerts(formattedUntil, lang),
@@ -163,7 +164,7 @@ public static class MacTrayMenuModelBuilder
                     ActionKind: MacMenuActionKind.PauseNotificationsOneHour),
                 new MacMenuNode(
                     Id: nextId++,
-                    Label: AppStrings.TrayMenuPauseUntilMorning(lang),
+                    Label: AppStrings.TrayMenuPauseUntilMorning(lang, timeFormat),
                     ActionKind: MacMenuActionKind.PauseNotificationsUntilMorning)
             ]));
 

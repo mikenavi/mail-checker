@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using MailChecker.Core.Icons;
+using System.Globalization;
 using MailChecker.Core.Localization;
 using MailChecker.Core.Models;
 using MailChecker.Core.Presets;
@@ -168,11 +169,12 @@ public sealed class LinuxTrayAndIconTests
     public void TrayMenuModelBuilder_IncludesPauseSubmenuAndResumeItemWhenPaused_InEnAndRu()
     {
         var tz = TimeZoneInfo.CreateCustomTimeZone("TestUtc", TimeSpan.Zero, "UTC", "UTC");
+        var format24 = SystemTimeFormat.FromCulture(CultureInfo.GetCultureInfo("ru-RU"));
         var now = new DateTimeOffset(2026, 12, 24, 10, 0, 0, TimeSpan.Zero);
         var state = CreateSampleState();
 
         var unpausedSettings = new AppSettings { Language = AppLanguages.English };
-        var unpausedItems = TrayMenuModelBuilder.BuildServiceMenuItems(unpausedSettings, state, now, tz);
+        var unpausedItems = TrayMenuModelBuilder.BuildServiceMenuItems(unpausedSettings, state, now, tz, format24);
         Assert.DoesNotContain(unpausedItems, n => n.ActionKind == TrayMenuActionKind.ResumeNotifications);
         var pauseSubmenu = Assert.Single(unpausedItems, n => n.Label == AppStrings.TrayMenuPauseAlerts(AppLanguages.English));
         Assert.NotNull(pauseSubmenu.Children);
@@ -184,7 +186,7 @@ public sealed class LinuxTrayAndIconTests
             Language = AppLanguages.English,
             NotificationsPausedUntilUtc = now.AddHours(1)
         };
-        var pausedEnItems = TrayMenuModelBuilder.BuildServiceMenuItems(pausedEn, state, now, tz);
+        var pausedEnItems = TrayMenuModelBuilder.BuildServiceMenuItems(pausedEn, state, now, tz, format24);
         var resumeEn = Assert.Single(pausedEnItems, n => n.ActionKind == TrayMenuActionKind.ResumeNotifications);
         Assert.Contains("11:00", resumeEn.Label, StringComparison.Ordinal);
 
@@ -193,12 +195,12 @@ public sealed class LinuxTrayAndIconTests
             Language = AppLanguages.Russian,
             NotificationsPausedUntilUtc = new DateTimeOffset(2026, 12, 25, 8, 0, 0, TimeSpan.Zero)
         };
-        var pausedRuItems = TrayMenuModelBuilder.BuildServiceMenuItems(pausedRu, state, now, tz);
+        var pausedRuItems = TrayMenuModelBuilder.BuildServiceMenuItems(pausedRu, state, now, tz, format24);
         var resumeRu = Assert.Single(pausedRuItems, n => n.ActionKind == TrayMenuActionKind.ResumeNotifications);
         Assert.Contains("завтра 08:00", resumeRu.Label, StringComparison.Ordinal);
 
         // Expired pause does not show the Resume item.
-        var expiredItems = TrayMenuModelBuilder.BuildServiceMenuItems(pausedEn, state, now.AddHours(2), tz);
+        var expiredItems = TrayMenuModelBuilder.BuildServiceMenuItems(pausedEn, state, now.AddHours(2), tz, format24);
         Assert.DoesNotContain(expiredItems, n => n.ActionKind == TrayMenuActionKind.ResumeNotifications);
     }
 
