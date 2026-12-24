@@ -306,6 +306,20 @@ if (!parsed) {
   process.exit(1);
 }
 
+if (override) {
+  const baseVersion = parsed[1];
+  const hasPrerelease = Boolean(parsed[2]);
+  if (hasPrerelease) {
+    if (projectVersion !== effectiveVersion && projectVersion !== baseVersion) {
+      console.error(`Error: Prerelease version '${effectiveVersion}' does not match project version '${projectVersion}'.`);
+      process.exit(1);
+    }
+  } else if (projectVersion !== effectiveVersion) {
+    console.error(`Error: Version '${effectiveVersion}' does not match project version '${projectVersion}'.`);
+    process.exit(1);
+  }
+}
+
 const shortVersion = parsed[1];
 console.log(effectiveVersion);
 console.log(shortVersion);
@@ -363,6 +377,12 @@ fi
 PUBLISHED_EXE="${PUBLISH_STAGE}/MailChecker.Mac"
 if [[ ! -f "${PUBLISHED_EXE}" ]]; then
     echo "Error: expected published binary not found at ${PUBLISHED_EXE}" >&2
+    exit 1
+fi
+
+PUBLISHED_BYTES="$(wc -c < "${PUBLISHED_EXE}" | tr -d '[:space:]')"
+if [[ "${PUBLISHED_BYTES}" -lt 10485760 ]]; then
+    echo "Error: expected self-contained single-file binary (>=10 MiB), got ${PUBLISHED_BYTES} bytes at ${PUBLISHED_EXE}." >&2
     exit 1
 fi
 
@@ -444,6 +464,8 @@ cat > "${APP_PATH}/Contents/Info.plist" <<EOF
 	<key>CFBundleShortVersionString</key>
 	<string>${BUNDLE_SHORT_VERSION}</string>
 	<key>CFBundleVersion</key>
+	<string>${BUNDLE_SHORT_VERSION}</string>
+	<key>MailCheckerReleaseVersion</key>
 	<string>${APP_VERSION}</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
@@ -472,7 +494,11 @@ verify_macho_arch() {
         echo "Error: expected architecture '${expected}' for ${bin}, got '${actual}'." >&2
         exit 1
     fi
-    echo "  [OK] arch=${actual}: $(basename -- "${bin}")"
+    local file_desc=""
+    if command -v file >/dev/null 2>&1; then
+        file_desc=" ($(file -b "${bin}"))"
+    fi
+    echo "  [OK] arch=${actual}: $(basename -- "${bin}")${file_desc}"
 }
 
 verify_no_external_dylibs() {

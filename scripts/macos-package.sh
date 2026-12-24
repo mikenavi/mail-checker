@@ -171,6 +171,11 @@ case "${ARCH}" in
         ;;
 esac
 
+IS_CROSS_BUILD="false"
+if [[ "${HOST_UNAME_M}" != "${EXPECTED_MACHO_ARCH}" ]]; then
+    IS_CROSS_BUILD="true"
+fi
+
 for cmd in hdiutil codesign lipo otool plutil shasum ditto; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
         echo "Error: required macOS tool '${cmd}' is not installed." >&2
@@ -374,6 +379,14 @@ if [[ "${SIGN_IDENTITY}" != "-" ]]; then
     SIGNING_NOTE="Signed with '${SIGN_IDENTITY}' (verify notarization status before distribution)."
 fi
 
+if [[ "${IS_CROSS_BUILD}" == "true" && "${ARCH}" == "arm64" ]]; then
+    BUILD_VERIFICATION_NOTE="Apple Silicon (arm64) build was cross-built on Intel, not launch-tested on Apple Silicon. Mach-O arm64 architecture, Info.plist metadata, bundle contents, system-only library linkage, code signature, and DMG integrity were verified on Intel macOS; manual launch testing on Apple Silicon hardware is required."
+elif [[ "${IS_CROSS_BUILD}" == "true" ]]; then
+    BUILD_VERIFICATION_NOTE="${ARCH_LABEL} build was cross-built on ${HOST_UNAME_M} macOS and not launch-tested on ${ARCH_LABEL} hardware. Architecture, bundle contents, system-only library linkage, code signature, and DMG integrity were verified."
+else
+    BUILD_VERIFICATION_NOTE="Built natively on ${ARCH_LABEL} and verified with unit tests and sterile packaged-.app launch smoke checks copied out of this DMG."
+fi
+
 cat > "${DMG_STAGE}/README.txt" <<EOF
 Mail Checker ${APP_VERSION} for macOS — ${ARCH_LABEL} (Experimental)
 ====================================================================
@@ -395,6 +408,7 @@ Homebrew, or a separate WebView runtime.
 Experimental Status & Apple Signing / Notarization Notice
 ---------------------------------------------------------
 - Build signing: ${SIGNING_NOTE}
+- Build verification: ${BUILD_VERIFICATION_NOTE}
 - Because experimental builds are NOT notarized with Apple, macOS Gatekeeper
   will block first launch with an "unverified developer" or "Apple could not
   verify" warning. Do not disable Gatekeeper globally.
@@ -507,6 +521,13 @@ if [[ ! -L "${MOUNT_DIR}/Applications" || "$(readlink "${MOUNT_DIR}/Applications
     exit 1
 fi
 
+if [[ "${IS_CROSS_BUILD}" == "true" && "${ARCH}" == "arm64" ]]; then
+    if ! grep -Fq "cross-built on Intel, not launch-tested on Apple Silicon" "${MOUNT_DIR}/README.txt"; then
+        echo "Error: mounted ARM64 cross-built DMG README.txt is missing the cross-build status notice." >&2
+        exit 1
+    fi
+fi
+
 # Copy Mail Checker.app OUT of the mounted DMG into a clean Applications-like temp folder
 # (simulating the primary user flow: download DMG -> drag to Applications -> run).
 DRAG_DEST_ROOT="$(mktemp -d /tmp/mc-dmg-verify.XXXXXX)"
@@ -517,8 +538,38 @@ ditto "${MOUNT_DIR}/Mail Checker.app" "${INSTALLED_APP}"
 hdiutil detach "${MOUNT_DIR}" >/dev/null
 MOUNT_DIR=""
 
-# Verify copied app bundle signature, plist, Mach-O arch, and zero Homebrew/SDK dylib links.
+# Verify copied app bundle signature, plist metadata, Mach-O arch, size, and zero Homebrew/SDK dylib links.
 plutil -lint "${INSTALLED_APP}/Contents/Info.plist"
+PLIST_JSON="$(plutil -convert json -o - "${INSTALLED_APP}/Contents/Info.plist")"
+run_node - "${PLIST_JSON}" "${APP_VERSION}" <<'NODE'
+const [plistJson, expectedVersion] = process.argv.slice(2);
+const info = JSON.parse(plistJson);
+const expectedShort = expectedVersion.split("-")[0];
+if (info.CFBundleIdentifier !== "org.mailchecker.app") {
+  console.error(`Error: unexpected CFBundleIdentifier '${info.CFBundleIdentifier}'.`);
+  process.exit(1);
+}
+if (info.CFBundleExecutable !== "MailChecker") {
+  console.error(`Error: unexpected CFBundleExecutable '${info.CFBundleExecutable}'.`);
+  process.exit(1);
+}
+if (info.CFBundleShortVersionString !== expectedShort) {
+  console.error(`Error: CFBundleShortVersionString '${info.CFBundleShortVersionString}' != '${expectedShort}'.`);
+  process.exit(1);
+}
+if (info.CFBundleVersion !== expectedShort || info.MailCheckerReleaseVersion !== expectedVersion) {
+  console.error(`Error: bundle version mismatch for ${expectedVersion}.`);
+  process.exit(1);
+}
+console.log(`  [OK] Info.plist: id=${info.CFBundleIdentifier}, short=${info.CFBundleShortVersionString}, version=${info.CFBundleVersion}`);
+NODE
+
+APP_BIN_BYTES="$(wc -c < "${INSTALLED_APP}/Contents/MacOS/MailChecker" | tr -d '[:space:]')"
+if [[ "${APP_BIN_BYTES}" -lt 10485760 ]]; then
+    echo "Error: copied DMG MailChecker binary is unexpectedly small (${APP_BIN_BYTES} bytes)." >&2
+    exit 1
+fi
+
 codesign --verify --deep --strict --verbose=2 "${INSTALLED_APP}"
 
 for bin_rel in "Contents/MacOS/MailChecker" "Contents/MacOS/libMailCheckerMacNative.dylib"; do
@@ -527,6 +578,9 @@ for bin_rel in "Contents/MacOS/MailChecker" "Contents/MacOS/libMailCheckerMacNat
     if [[ "${actual_arch}" != "${EXPECTED_MACHO_ARCH}" ]]; then
         echo "Error: copied DMG binary ${bin_rel} has arch '${actual_arch}', expected '${EXPECTED_MACHO_ARCH}'." >&2
         exit 1
+    fi
+    if command -v file >/dev/null 2>&1; then
+        echo "  [OK] copied DMG binary: ${bin_rel} -> $(file -b "${bin_path}")"
     fi
 
     bad_deps=""
@@ -697,6 +751,8 @@ run_packaged_smoke_tests() {
 if [[ "${SKIP_SMOKE_TEST}" == "false" ]]; then
     if [[ "${HOST_UNAME_M}" == "${EXPECTED_MACHO_ARCH}" ]]; then
         run_packaged_smoke_tests
+    elif [[ "${ARCH}" == "arm64" && "${HOST_UNAME_M}" == "x86_64" ]]; then
+        echo "Skipping live execution smoke test: host arch is '${HOST_UNAME_M}', packaged arch is '${EXPECTED_MACHO_ARCH}' (cross-built on Intel, not launch-tested on Apple Silicon)."
     else
         echo "Skipping live execution smoke test: host arch is '${HOST_UNAME_M}', packaged arch is '${EXPECTED_MACHO_ARCH}'."
     fi
